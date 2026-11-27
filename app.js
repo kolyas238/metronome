@@ -16,11 +16,13 @@
   const slider = document.getElementById('bpmSlider');
   const numberField = document.getElementById('bpmNumber');
   const meterSelect = document.getElementById('meter');
+  const accentPreset = document.getElementById('accentPreset');
   const startBtn = document.getElementById('startBtn');
   const tapBtn = document.getElementById('tapBtn');
 
   let bpm = 120;
   let beatsPerMeasure = 4;
+  let accents = [true, false, false, false];
   let running = false;
 
   let ctx = null;
@@ -53,7 +55,7 @@
   }
 
   function scheduleClick(beat, time) {
-    const accent = beat === 0;
+    const accent = Boolean(accents[beat]);
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     const peak = accent ? 1.0 : 0.6;
@@ -192,15 +194,39 @@
     if (writeField) numberField.value = String(bpm);
   }
 
+  function syncDots() {
+    for (let i = 0; i < dots.length; i++) {
+      dots[i].classList.toggle('accent', accents[i]);
+      dots[i].setAttribute('aria-pressed', String(accents[i]));
+      dots[i].setAttribute('aria-label', 'Доля ' + (i + 1) + (accents[i] ? ', акцент' : ''));
+    }
+  }
+
   function buildBeats() {
     beatsEl.textContent = '';
     dots = [];
     for (let i = 0; i < beatsPerMeasure; i++) {
-      const d = document.createElement('span');
-      d.className = 'beat' + (i === 0 ? ' accent' : '');
+      const d = document.createElement('button');
+      d.type = 'button';
+      d.className = 'beat';
+      d.addEventListener('click', () => toggleAccent(i));
       beatsEl.appendChild(d);
       dots.push(d);
     }
+    syncDots();
+  }
+
+  function toggleAccent(i) {
+    accents[i] = !accents[i];
+    accentPreset.value = 'custom';
+    syncDots();
+  }
+
+  function applyAccentPreset(preset) {
+    if (preset !== 'custom') {
+      accents = accents.map((_, i) => preset === 'all' || (preset === 'first' && i === 0));
+    }
+    syncDots();
   }
 
   function tapTempo() {
@@ -236,8 +262,12 @@
   meterSelect.addEventListener('change', () => {
     beatsPerMeasure = Number(meterSelect.value);
     nextBeat = 0;
+    accents = Array.from({ length: beatsPerMeasure }, (_, i) => Boolean(accents[i]));
+    applyAccentPreset(accentPreset.value);
     buildBeats();
   });
+
+  accentPreset.addEventListener('change', () => applyAccentPreset(accentPreset.value));
 
   document.addEventListener('keydown', (e) => {
     if (e.code !== 'Space' || e.repeat) return;

@@ -34,12 +34,22 @@
         </select>
       </div>
 
+      <div class="meter-row">
+        <label for="accentPreset">Акценты</label>
+        <select id="accentPreset">
+          <option value="first" selected>Первая</option>
+          <option value="all">Все</option>
+          <option value="none">Без</option>
+          <option value="custom">Свой</option>
+        </select>
+      </div>
+
       <div class="buttons">
         <button id="startBtn" class="btn primary" aria-pressed="false">Старт</button>
         <button id="tapBtn" class="btn">Tap tempo</button>
       </div>
 
-      <p class="hint">Пробел — старт/стоп</p>
+      <p class="hint">Пробел — старт/стоп · клик по доле — акцент</p>
     </section>
   </main>
 
