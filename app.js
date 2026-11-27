@@ -349,6 +349,7 @@
     playStartedAt = Date.now();
     autoSegmentStart = playStartedAt;
     if (saveTimer === null) saveTimer = setInterval(persistPractice, SAVE_EVERY_MS);
+    renderAuto();
   }
 
   function timerOnStop() {
@@ -366,6 +367,7 @@
     }
     persistPractice();
     renderPractice();
+    renderAuto();
   }
 
   function hideToast() {
