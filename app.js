@@ -15,6 +15,11 @@
     '223': [0, 2, 4],
     '232': [0, 2, 5],
   };
+  const LS_SESSION = 'metronome.practice.session';
+  const LS_TOTAL = 'metronome.practice.total';
+  const SAVE_EVERY_MS = 5000;
+  const UI_EVERY_MS = 500;
+  const TOAST_MS = 5000;
 
   const bpmDisplay = document.getElementById('bpmDisplay');
   const pulseRing = document.getElementById('pulseRing');
@@ -29,6 +34,12 @@
     '223': document.getElementById('group223'),
     '232': document.getElementById('group232'),
   };
+  const practiceTimeEl = document.getElementById('practiceTime');
+  const totalTimeEl = document.getElementById('totalTime');
+  const resetBtn = document.getElementById('resetSession');
+  const toastEl = document.getElementById('toast');
+  const toastTextEl = document.getElementById('toastText');
+  const toastUndoBtn = document.getElementById('toastUndo');
   const startBtn = document.getElementById('startBtn');
   const tapBtn = document.getElementById('tapBtn');
 
@@ -49,6 +60,13 @@
   let workerFailed = false;
   let fallbackTimer = null;
   let taps = [];
+
+  let sessionMs = lsGet(LS_SESSION);
+  let totalMs = lsGet(LS_TOTAL);
+  let playStartedAt = null;
+  let saveTimer = null;
+  let toastTimer = null;
+  let undoFn = null;
 
   const WORKER_SOURCE =
     'let id=null;onmessage=function(e){if(e.data==="start"){if(id===null){id=setInterval(function(){postMessage("tick")},' +
@@ -164,6 +182,7 @@
     try { await ctx.resume(); } catch (err) { /* контекст может быть недоступен */ }
     if (running) return;
     running = true;
+    timerOnPlay();
     nextBeat = 0;
     visualQueue.length = 0;
     nextNoteTime = ctx.currentTime + 0.06;
@@ -175,6 +194,7 @@
 
   function stop() {
     running = false;
+    timerOnStop();
     stopTimer();
     if (ctx) {
       const now = ctx.currentTime;
@@ -273,6 +293,91 @@
     tapBtn.classList.add('flash');
   }
 
+  function lsGet(key) {
+    try { return Number(localStorage.getItem(key)) || 0; } catch (err) { return 0; }
+  }
+
+  function lsSet(key, value) {
+    try { localStorage.setItem(key, String(value)); } catch (err) { /* хранилище может быть недоступно */ }
+  }
+
+  function elapsedNow() {
+    return playStartedAt === null ? 0 : Date.now() - playStartedAt;
+  }
+
+  function persistPractice() {
+    const e = elapsedNow();
+    lsSet(LS_SESSION, sessionMs + e);
+    lsSet(LS_TOTAL, totalMs + e);
+  }
+
+  function formatTime(ms) {
+    const s = Math.floor(ms / 1000);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    const mm = String(m).padStart(2, '0');
+    const ss = String(sec).padStart(2, '0');
+    return h > 0 ? h + ':' + mm + ':' + ss : mm + ':' + ss;
+  }
+
+  function renderPractice() {
+    const e = elapsedNow();
+    practiceTimeEl.textContent = formatTime(sessionMs + e);
+    totalTimeEl.textContent = formatTime(totalMs + e);
+  }
+
+  function timerOnPlay() {
+    playStartedAt = Date.now();
+    if (saveTimer === null) saveTimer = setInterval(persistPractice, SAVE_EVERY_MS);
+  }
+
+  function timerOnStop() {
+    const e = elapsedNow();
+    sessionMs += e;
+    totalMs += e;
+    playStartedAt = null;
+    if (saveTimer !== null) {
+      clearInterval(saveTimer);
+      saveTimer = null;
+    }
+    persistPractice();
+    renderPractice();
+  }
+
+  function hideToast() {
+    toastEl.hidden = true;
+    undoFn = null;
+    if (toastTimer !== null) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+  }
+
+  function showToast(text, onUndo) {
+    toastTextEl.textContent = text;
+    undoFn = onUndo;
+    toastEl.hidden = false;
+    if (toastTimer !== null) clearTimeout(toastTimer);
+    toastTimer = setTimeout(hideToast, TOAST_MS);
+  }
+
+  function resetSession() {
+    const prev = sessionMs + elapsedNow();
+    if (playStartedAt !== null) {
+      totalMs += elapsedNow();
+      playStartedAt = Date.now();
+    }
+    sessionMs = 0;
+    persistPractice();
+    renderPractice();
+    showToast('Сессия сброшена', () => {
+      sessionMs = prev;
+      persistPractice();
+      renderPractice();
+    });
+  }
+
   startBtn.addEventListener('click', toggle);
   tapBtn.addEventListener('click', tapTempo);
 
@@ -307,6 +412,14 @@
     groupBtns[key].addEventListener('click', () => applyGrouping(key));
   });
 
+  resetBtn.addEventListener('click', resetSession);
+  toastUndoBtn.addEventListener('click', () => {
+    if (undoFn) undoFn();
+    hideToast();
+  });
+  window.addEventListener('pagehide', persistPractice);
+  window.addEventListener('beforeunload', persistPractice);
+
   document.addEventListener('keydown', (e) => {
     if (e.code !== 'Space' || e.repeat) return;
     const t = e.target;
@@ -323,4 +436,6 @@
   updateGroupings();
   applyBpm(bpm, true);
   updateTransport();
+  renderPractice();
+  setInterval(renderPractice, UI_EVERY_MS);
 })();

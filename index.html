@@ -18,6 +18,12 @@
 
     <div class="beats" id="beats" aria-label="Доли такта"></div>
 
+    <div class="practice">
+      <span class="chip">Практика · <span class="time" id="practiceTime">00:00</span></span>
+      <span class="total">всего: <span class="time" id="totalTime">00:00</span></span>
+      <button type="button" class="btn-small" id="resetSession">Сброс сессии</button>
+    </div>
+
     <section class="controls">
       <div class="tempo-row">
         <input type="range" id="bpmSlider" min="30" max="240" step="1" value="120" aria-label="Темп, BPM">
@@ -61,6 +67,11 @@
       <p class="hint">Пробел — старт/стоп · клик по доле — акцент</p>
     </section>
   </main>
+
+  <div class="toast" id="toast" role="status" hidden>
+    <span id="toastText"></span>
+    <button type="button" class="toast-undo" id="toastUndo">Отменить</button>
+  </div>
 
   <script src="./app.js"></script>
 </body>
