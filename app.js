@@ -86,7 +86,12 @@
 
   function scheduler() {
     if (!running || !ctx) return;
-    const horizon = ctx.currentTime + (document.hidden && !worker ? LOOKAHEAD_HIDDEN_S : LOOKAHEAD_S);
+    if (ctx.state === 'suspended') ctx.resume();
+    const now = ctx.currentTime;
+    // В фоне rAF не работает: чистим устаревшие визуальные события, чтобы очередь не росла.
+    // Запас 0.1 с, чтобы не отобрать событие у кадра rAF, который вот-вот его отрендерит.
+    while (visualQueue.length && visualQueue[0].time < now - 0.1) visualQueue.shift();
+    const horizon = now + (document.hidden && !worker ? LOOKAHEAD_HIDDEN_S : LOOKAHEAD_S);
     while (nextNoteTime < horizon) {
       scheduleClick(nextBeat, nextNoteTime);
       nextNoteTime += 60 / bpm;
