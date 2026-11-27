@@ -66,6 +66,23 @@
 
       <p class="hint">Пробел — старт/стоп · клик по доле — акцент</p>
     </section>
+
+    <section class="controls auto-panel" aria-label="Автоускорение">
+      <div class="auto-head">
+        <label class="auto-title" for="autoToggle">Автоускорение</label>
+        <input type="checkbox" id="autoToggle" role="switch" aria-label="Автоускорение, вкл/выкл">
+      </div>
+      <div class="auto-fields" id="autoFields">
+        <label>Каждые <input type="number" id="autoN" min="0.5" max="60" step="0.5" value="2"> мин</label>
+        <label>+<input type="number" id="autoM" min="1" max="20" step="1" value="5"> BPM</label>
+        <label>Потолок <input type="number" id="autoCap" min="30" max="240" step="1" value="240"> BPM</label>
+      </div>
+      <div class="auto-status">
+        <span id="autoStatus">Выключено</span>
+        <span class="badge" id="autoBadge" hidden>Потолок 240 достигнут</span>
+      </div>
+      <div class="auto-progress"><div class="auto-progress-fill" id="autoProgress"></div></div>
+    </section>
   </main>
 
   <div class="toast" id="toast" role="status" hidden>

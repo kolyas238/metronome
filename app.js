@@ -17,6 +17,7 @@
   };
   const LS_SESSION = 'metronome.practice.session';
   const LS_TOTAL = 'metronome.practice.total';
+  const LS_AUTO = 'metronome.auto';
   const SAVE_EVERY_MS = 5000;
   const UI_EVERY_MS = 500;
   const TOAST_MS = 5000;
@@ -40,6 +41,14 @@
   const toastEl = document.getElementById('toast');
   const toastTextEl = document.getElementById('toastText');
   const toastUndoBtn = document.getElementById('toastUndo');
+  const autoToggleEl = document.getElementById('autoToggle');
+  const autoFieldsEl = document.getElementById('autoFields');
+  const autoNField = document.getElementById('autoN');
+  const autoMField = document.getElementById('autoM');
+  const autoCapField = document.getElementById('autoCap');
+  const autoStatusEl = document.getElementById('autoStatus');
+  const autoBadgeEl = document.getElementById('autoBadge');
+  const autoProgressEl = document.getElementById('autoProgress');
   const startBtn = document.getElementById('startBtn');
   const tapBtn = document.getElementById('tapBtn');
 
@@ -67,6 +76,14 @@
   let saveTimer = null;
   let toastTimer = null;
   let undoFn = null;
+
+  let autoEnabled = false;
+  let autoMinutes = 2;
+  let autoStep = 5;
+  let autoCap = 240;
+  let autoElapsedMs = 0;
+  let autoSegmentStart = null;
+  let autoCapReached = false;
 
   const WORKER_SOURCE =
     'let id=null;onmessage=function(e){if(e.data==="start"){if(id===null){id=setInterval(function(){postMessage("tick")},' +
@@ -127,6 +144,7 @@
       nextNoteTime += 60 / bpm;
       nextBeat = (nextBeat + 1) % beatsPerMeasure;
     }
+    autoTick();
   }
 
   function startTimer() {
@@ -286,7 +304,7 @@
       let sum = 0;
       for (let i = 1; i < taps.length; i++) sum += taps[i] - taps[i - 1];
       const avg = sum / (taps.length - 1);
-      if (avg > 0) applyBpm(Math.round(60000 / avg), true);
+      if (avg > 0) manualBpm(Math.round(60000 / avg), true);
     }
     tapBtn.classList.remove('flash');
     void tapBtn.offsetWidth;
@@ -329,6 +347,7 @@
 
   function timerOnPlay() {
     playStartedAt = Date.now();
+    autoSegmentStart = playStartedAt;
     if (saveTimer === null) saveTimer = setInterval(persistPractice, SAVE_EVERY_MS);
   }
 
@@ -337,6 +356,10 @@
     sessionMs += e;
     totalMs += e;
     playStartedAt = null;
+    if (autoSegmentStart !== null) {
+      autoElapsedMs += Date.now() - autoSegmentStart;
+      autoSegmentStart = null;
+    }
     if (saveTimer !== null) {
       clearInterval(saveTimer);
       saveTimer = null;
@@ -357,6 +380,7 @@
   function showToast(text, onUndo) {
     toastTextEl.textContent = text;
     undoFn = onUndo;
+    toastUndoBtn.hidden = !onUndo;
     toastEl.hidden = false;
     if (toastTimer !== null) clearTimeout(toastTimer);
     toastTimer = setTimeout(hideToast, TOAST_MS);
@@ -378,18 +402,112 @@
     });
   }
 
+  function clampNum(value, min, max, fallback) {
+    const x = Number(value);
+    return Number.isFinite(x) ? Math.min(max, Math.max(min, x)) : fallback;
+  }
+
+  function loadAuto() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LS_AUTO) || '{}');
+      autoEnabled = Boolean(raw.enabled);
+      autoMinutes = clampNum(raw.n, 0.5, 60, 2);
+      autoStep = Math.round(clampNum(raw.m, 1, 20, 5));
+      autoCap = Math.round(clampNum(raw.cap, 30, 240, 240));
+    } catch (err) { /* останутся дефолты */ }
+  }
+
+  function persistAuto() {
+    lsSet(LS_AUTO, JSON.stringify({ enabled: autoEnabled, n: autoMinutes, m: autoStep, cap: autoCap }));
+  }
+
+  function autoElapsed() {
+    return autoElapsedMs + (autoSegmentStart === null ? 0 : Date.now() - autoSegmentStart);
+  }
+
+  function resetAutoCountdown() {
+    autoElapsedMs = 0;
+    autoSegmentStart = running ? Date.now() : null;
+  }
+
+  function onManualBpmChange() {
+    resetAutoCountdown();
+    if (bpm < autoCap) autoCapReached = false;
+    renderAuto();
+  }
+
+  function manualBpm(value, writeField) {
+    const prev = bpm;
+    applyBpm(value, writeField);
+    if (bpm !== prev) onManualBpmChange();
+  }
+
+  function autoTick() {
+    if (!autoEnabled || autoCapReached || !running) return;
+    if (bpm >= autoCap) {
+      autoCapReached = true;
+      autoElapsedMs = 0;
+      autoSegmentStart = null;
+      renderAuto();
+      return;
+    }
+    if (autoElapsed() >= autoMinutes * 60000) autoFire();
+  }
+
+  function autoFire() {
+    const target = Math.min(autoCap, bpm + autoStep);
+    const gained = target - bpm;
+    applyBpm(target, true);
+    autoElapsedMs = 0;
+    if (target >= autoCap) {
+      autoCapReached = true;
+      autoSegmentStart = null;
+    } else {
+      autoSegmentStart = Date.now();
+    }
+    bpmDisplay.classList.remove('bump');
+    void bpmDisplay.offsetWidth;
+    bpmDisplay.classList.add('bump');
+    showToast('+' + gained + ' BPM → ' + target, null);
+    renderAuto();
+  }
+
+  function renderAuto() {
+    const intervalMs = autoMinutes * 60000;
+    const elapsed = autoElapsed();
+    const remain = Math.max(0, intervalMs - elapsed);
+    const target = Math.min(autoCap, bpm + autoStep);
+    autoFieldsEl.classList.toggle('disabled', !autoEnabled);
+    autoNField.disabled = !autoEnabled;
+    autoMField.disabled = !autoEnabled;
+    autoCapField.disabled = !autoEnabled;
+    autoBadgeEl.hidden = !(autoEnabled && autoCapReached);
+    autoBadgeEl.textContent = 'Потолок ' + autoCap + ' достигнут';
+    if (!autoEnabled) {
+      autoStatusEl.textContent = 'Выключено';
+    } else if (autoCapReached) {
+      autoStatusEl.textContent = 'Ускорений больше не будет';
+    } else if (running) {
+      autoStatusEl.textContent = 'Следующий +' + autoStep + ' через ' + formatTime(remain) + ' → ' + target + ' BPM';
+    } else {
+      autoStatusEl.textContent = 'На паузе · следующий +' + autoStep + ' через ' + formatTime(remain);
+    }
+    const pct = autoEnabled && !autoCapReached ? Math.min(100, (elapsed / intervalMs) * 100) : 0;
+    autoProgressEl.style.width = pct + '%';
+  }
+
   startBtn.addEventListener('click', toggle);
   tapBtn.addEventListener('click', tapTempo);
 
-  slider.addEventListener('input', () => applyBpm(Number(slider.value), true));
+  slider.addEventListener('input', () => manualBpm(Number(slider.value), true));
 
   numberField.addEventListener('input', () => {
     const v = parseInt(numberField.value, 10);
-    if (Number.isFinite(v) && v >= BPM_MIN && v <= BPM_MAX) applyBpm(v, false);
+    if (Number.isFinite(v) && v >= BPM_MIN && v <= BPM_MAX) manualBpm(v, false);
   });
   numberField.addEventListener('change', () => {
     const v = parseInt(numberField.value, 10);
-    applyBpm(Number.isFinite(v) ? v : bpm, true);
+    manualBpm(Number.isFinite(v) ? v : bpm, true);
   });
 
   meterSelect.addEventListener('change', () => {
@@ -417,13 +535,69 @@
     if (undoFn) undoFn();
     hideToast();
   });
+
+  autoToggleEl.addEventListener('change', () => {
+    autoEnabled = autoToggleEl.checked;
+    autoCapReached = false;
+    resetAutoCountdown();
+    persistAuto();
+    renderAuto();
+  });
+
+  autoNField.addEventListener('input', () => {
+    const v = Number(autoNField.value);
+    if (Number.isFinite(v) && v >= 0.5 && v <= 60) {
+      autoMinutes = v;
+      persistAuto();
+      renderAuto();
+    }
+  });
+  autoNField.addEventListener('change', () => {
+    autoMinutes = clampNum(autoNField.value, 0.5, 60, autoMinutes);
+    autoNField.value = String(autoMinutes);
+    persistAuto();
+    renderAuto();
+  });
+
+  autoMField.addEventListener('input', () => {
+    const v = Number(autoMField.value);
+    if (Number.isFinite(v) && v >= 1 && v <= 20) {
+      autoStep = Math.round(v);
+      persistAuto();
+      renderAuto();
+    }
+  });
+  autoMField.addEventListener('change', () => {
+    autoStep = Math.round(clampNum(autoMField.value, 1, 20, autoStep));
+    autoMField.value = String(autoStep);
+    persistAuto();
+    renderAuto();
+  });
+
+  autoCapField.addEventListener('input', () => {
+    const v = Number(autoCapField.value);
+    if (Number.isFinite(v) && v >= 30 && v <= 240) {
+      autoCap = Math.round(v);
+      if (bpm < autoCap) autoCapReached = false;
+      persistAuto();
+      renderAuto();
+    }
+  });
+  autoCapField.addEventListener('change', () => {
+    autoCap = Math.round(clampNum(autoCapField.value, 30, 240, autoCap));
+    autoCapField.value = String(autoCap);
+    if (bpm < autoCap) autoCapReached = false;
+    persistAuto();
+    renderAuto();
+  });
+
   window.addEventListener('pagehide', persistPractice);
   window.addEventListener('beforeunload', persistPractice);
 
   document.addEventListener('keydown', (e) => {
     if (e.code !== 'Space' || e.repeat) return;
     const t = e.target;
-    if (t && (t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return;
+    if (t && (t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && t.type === 'checkbox'))) return;
     e.preventDefault();
     toggle();
   });
@@ -436,6 +610,15 @@
   updateGroupings();
   applyBpm(bpm, true);
   updateTransport();
+  loadAuto();
+  autoToggleEl.checked = autoEnabled;
+  autoNField.value = String(autoMinutes);
+  autoMField.value = String(autoStep);
+  autoCapField.value = String(autoCap);
   renderPractice();
-  setInterval(renderPractice, UI_EVERY_MS);
+  renderAuto();
+  setInterval(() => {
+    renderPractice();
+    renderAuto();
+  }, UI_EVERY_MS);
 })();
