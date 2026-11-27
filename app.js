@@ -1,0 +1,257 @@
+'use strict';
+
+(() => {
+  const BPM_MIN = 30;
+  const BPM_MAX = 240;
+  const TICK_MS = 25;
+  const LOOKAHEAD_S = 0.2;
+  // Запас для fallback-таймера: в фоновой вкладке setInterval троттлится до ~1 с.
+  const LOOKAHEAD_HIDDEN_S = 1.5;
+  const TAP_RESET_MS = 2000;
+  const TAP_MAX = 8;
+
+  const bpmDisplay = document.getElementById('bpmDisplay');
+  const pulseRing = document.getElementById('pulseRing');
+  const beatsEl = document.getElementById('beats');
+  const slider = document.getElementById('bpmSlider');
+  const numberField = document.getElementById('bpmNumber');
+  const meterSelect = document.getElementById('meter');
+  const startBtn = document.getElementById('startBtn');
+  const tapBtn = document.getElementById('tapBtn');
+
+  let bpm = 120;
+  let beatsPerMeasure = 4;
+  let running = false;
+
+  let ctx = null;
+  let master = null;
+  let nextNoteTime = 0;
+  let nextBeat = 0;
+  const activeClicks = [];
+  const visualQueue = [];
+  let dots = [];
+
+  let worker = null;
+  let workerFailed = false;
+  let fallbackTimer = null;
+  let taps = [];
+
+  const WORKER_SOURCE =
+    'let id=null;onmessage=function(e){if(e.data==="start"){if(id===null){id=setInterval(function(){postMessage("tick")},' +
+    TICK_MS +
+    ')}}else if(e.data==="stop"){if(id!==null){clearInterval(id);id=null}}};';
+
+  function ensureAudio() {
+    if (!ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      ctx = new AC();
+      master = ctx.createGain();
+      master.gain.value = 0.5;
+      master.connect(ctx.destination);
+    }
+    if (ctx.state === 'suspended') ctx.resume();
+  }
+
+  function scheduleClick(beat, time) {
+    const accent = beat === 0;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const peak = accent ? 1.0 : 0.6;
+    const dur = accent ? 0.05 : 0.04;
+
+    osc.type = 'sine';
+    osc.frequency.value = accent ? 1500 : 1000;
+    gain.gain.setValueAtTime(0, time);
+    gain.gain.linearRampToValueAtTime(peak, time + 0.003);
+    gain.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+
+    osc.connect(gain);
+    gain.connect(master);
+    osc.start(time);
+    osc.stop(time + dur + 0.02);
+
+    const rec = { osc, gain };
+    activeClicks.push(rec);
+    osc.onended = () => {
+      osc.disconnect();
+      gain.disconnect();
+      const i = activeClicks.indexOf(rec);
+      if (i !== -1) activeClicks.splice(i, 1);
+    };
+
+    visualQueue.push({ beat, time, accent });
+  }
+
+  function scheduler() {
+    if (!running || !ctx) return;
+    const horizon = ctx.currentTime + (document.hidden && !worker ? LOOKAHEAD_HIDDEN_S : LOOKAHEAD_S);
+    while (nextNoteTime < horizon) {
+      scheduleClick(nextBeat, nextNoteTime);
+      nextNoteTime += 60 / bpm;
+      nextBeat = (nextBeat + 1) % beatsPerMeasure;
+    }
+  }
+
+  function startTimer() {
+    if (!workerFailed) {
+      if (!worker) {
+        try {
+          const url = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: 'text/javascript' }));
+          worker = new Worker(url);
+          worker.onmessage = scheduler;
+        } catch (err) {
+          worker = null;
+          workerFailed = true;
+        }
+      }
+      if (worker) {
+        worker.postMessage('start');
+        return;
+      }
+    }
+    fallbackTimer = setInterval(scheduler, TICK_MS);
+  }
+
+  function stopTimer() {
+    if (worker) worker.postMessage('stop');
+    if (fallbackTimer !== null) {
+      clearInterval(fallbackTimer);
+      fallbackTimer = null;
+    }
+  }
+
+  function renderBeat(beat, accent) {
+    for (let i = 0; i < dots.length; i++) {
+      dots[i].classList.toggle('active', i === beat);
+    }
+    pulseRing.classList.remove('pulse', 'pulse-accent');
+    void pulseRing.offsetWidth;
+    pulseRing.classList.add(accent ? 'pulse-accent' : 'pulse');
+  }
+
+  function visualLoop() {
+    if (!running) return;
+    const now = ctx.currentTime;
+    let due = null;
+    while (visualQueue.length && visualQueue[0].time <= now) {
+      due = visualQueue.shift();
+    }
+    if (due) renderBeat(due.beat, due.accent);
+    requestAnimationFrame(visualLoop);
+  }
+
+  async function start() {
+    ensureAudio();
+    try { await ctx.resume(); } catch (err) { /* контекст может быть недоступен */ }
+    if (running) return;
+    running = true;
+    nextBeat = 0;
+    visualQueue.length = 0;
+    nextNoteTime = ctx.currentTime + 0.06;
+    startTimer();
+    scheduler();
+    requestAnimationFrame(visualLoop);
+    updateTransport();
+  }
+
+  function stop() {
+    running = false;
+    stopTimer();
+    if (ctx) {
+      const now = ctx.currentTime;
+      for (const { osc, gain } of activeClicks) {
+        try {
+          gain.gain.cancelScheduledValues(now);
+          gain.gain.setTargetAtTime(0, now, 0.005);
+          osc.stop(now + 0.03);
+        } catch (err) { /* узел уже остановлен */ }
+      }
+    }
+    activeClicks.length = 0;
+    visualQueue.length = 0;
+    for (const d of dots) d.classList.remove('active');
+    pulseRing.classList.remove('pulse', 'pulse-accent');
+    updateTransport();
+  }
+
+  function toggle() {
+    if (running) stop();
+    else start();
+  }
+
+  function updateTransport() {
+    startBtn.textContent = running ? 'Стоп' : 'Старт';
+    startBtn.classList.toggle('running', running);
+    startBtn.setAttribute('aria-pressed', String(running));
+  }
+
+  function applyBpm(value, writeField) {
+    bpm = Math.min(BPM_MAX, Math.max(BPM_MIN, Math.round(value)));
+    slider.value = String(bpm);
+    bpmDisplay.textContent = String(bpm);
+    if (writeField) numberField.value = String(bpm);
+  }
+
+  function buildBeats() {
+    beatsEl.textContent = '';
+    dots = [];
+    for (let i = 0; i < beatsPerMeasure; i++) {
+      const d = document.createElement('span');
+      d.className = 'beat' + (i === 0 ? ' accent' : '');
+      beatsEl.appendChild(d);
+      dots.push(d);
+    }
+  }
+
+  function tapTempo() {
+    const now = performance.now();
+    if (taps.length && now - taps[taps.length - 1] > TAP_RESET_MS) taps = [];
+    taps.push(now);
+    if (taps.length > TAP_MAX) taps.shift();
+    if (taps.length >= 2) {
+      let sum = 0;
+      for (let i = 1; i < taps.length; i++) sum += taps[i] - taps[i - 1];
+      const avg = sum / (taps.length - 1);
+      if (avg > 0) applyBpm(Math.round(60000 / avg), true);
+    }
+    tapBtn.classList.remove('flash');
+    void tapBtn.offsetWidth;
+    tapBtn.classList.add('flash');
+  }
+
+  startBtn.addEventListener('click', toggle);
+  tapBtn.addEventListener('click', tapTempo);
+
+  slider.addEventListener('input', () => applyBpm(Number(slider.value), true));
+
+  numberField.addEventListener('input', () => {
+    const v = parseInt(numberField.value, 10);
+    if (Number.isFinite(v) && v >= BPM_MIN && v <= BPM_MAX) applyBpm(v, false);
+  });
+  numberField.addEventListener('change', () => {
+    const v = parseInt(numberField.value, 10);
+    applyBpm(Number.isFinite(v) ? v : bpm, true);
+  });
+
+  meterSelect.addEventListener('change', () => {
+    beatsPerMeasure = Number(meterSelect.value);
+    nextBeat = 0;
+    buildBeats();
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.code !== 'Space' || e.repeat) return;
+    const t = e.target;
+    if (t && (t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return;
+    e.preventDefault();
+    toggle();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && running) scheduler();
+  });
+
+  buildBeats();
+  applyBpm(bpm, true);
+  updateTransport();
+})();

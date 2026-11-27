@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Метроном</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main class="app">
+    <h1 class="title">Метроном</h1>
+
+    <section class="display" aria-live="off">
+      <div class="pulse-ring" id="pulseRing"></div>
+      <div class="bpm" id="bpmDisplay">120</div>
+      <div class="bpm-label">BPM</div>
+    </section>
+
+    <div class="beats" id="beats" aria-label="Доли такта"></div>
+
+    <section class="controls">
+      <div class="tempo-row">
+        <input type="range" id="bpmSlider" min="30" max="240" step="1" value="120" aria-label="Темп, BPM">
+        <input type="number" id="bpmNumber" min="30" max="240" step="1" value="120" inputmode="numeric" aria-label="Темп, числовое значение">
+      </div>
+
+      <div class="meter-row">
+        <label for="meter">Размер такта</label>
+        <select id="meter">
+          <option value="2">2/4</option>
+          <option value="3">3/4</option>
+          <option value="4" selected>4/4</option>
+          <option value="6">6/8</option>
+        </select>
+      </div>
+
+      <div class="buttons">
+        <button id="startBtn" class="btn primary" aria-pressed="false">Старт</button>
+        <button id="tapBtn" class="btn">Tap tempo</button>
+      </div>
+
+      <p class="hint">Пробел — старт/стоп</p>
+    </section>
+  </main>
+
+  <script src="./app.js"></script>
+</body>
+</html>
