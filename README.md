@@ -30,7 +30,7 @@ python -m http.server 8080
 
 ## Демо
 
-Ссылка появится после деплоя на GitHub Pages.
+<https://kolyas238.github.io/metronome/>
 
 ## Структура файлов
 
