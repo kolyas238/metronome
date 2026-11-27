@@ -9,6 +9,12 @@
   const LOOKAHEAD_HIDDEN_S = 1.5;
   const TAP_RESET_MS = 2000;
   const TAP_MAX = 8;
+  const SEVEN_DEFAULT = [true, false, false, true, false, true, false];
+  const GROUPINGS = {
+    '322': [0, 3, 5],
+    '223': [0, 2, 4],
+    '232': [0, 2, 5],
+  };
 
   const bpmDisplay = document.getElementById('bpmDisplay');
   const pulseRing = document.getElementById('pulseRing');
@@ -17,6 +23,12 @@
   const numberField = document.getElementById('bpmNumber');
   const meterSelect = document.getElementById('meter');
   const accentPreset = document.getElementById('accentPreset');
+  const groupingsEl = document.getElementById('groupings');
+  const groupBtns = {
+    '322': document.getElementById('group322'),
+    '223': document.getElementById('group223'),
+    '232': document.getElementById('group232'),
+  };
   const startBtn = document.getElementById('startBtn');
   const tapBtn = document.getElementById('tapBtn');
 
@@ -234,6 +246,17 @@
     syncDots();
   }
 
+  function applyGrouping(key) {
+    const idxs = GROUPINGS[key];
+    accents = accents.map((_, i) => idxs.includes(i));
+    accentPreset.value = 'custom';
+    syncDots();
+  }
+
+  function updateGroupings() {
+    groupingsEl.hidden = beatsPerMeasure !== 7;
+  }
+
   function tapTempo() {
     const now = performance.now();
     if (taps.length && now - taps[taps.length - 1] > TAP_RESET_MS) taps = [];
@@ -268,11 +291,21 @@
     beatsPerMeasure = Number(meterSelect.value);
     nextBeat = 0;
     accents = Array.from({ length: beatsPerMeasure }, (_, i) => Boolean(accents[i]));
-    applyAccentPreset(accentPreset.value);
+    if (beatsPerMeasure === 7 && accentPreset.value === 'first') {
+      accents = SEVEN_DEFAULT.slice();
+      accentPreset.value = 'custom';
+    } else {
+      applyAccentPreset(accentPreset.value);
+    }
     buildBeats();
+    updateGroupings();
   });
 
   accentPreset.addEventListener('change', () => applyAccentPreset(accentPreset.value));
+
+  Object.keys(groupBtns).forEach((key) => {
+    groupBtns[key].addEventListener('click', () => applyGrouping(key));
+  });
 
   document.addEventListener('keydown', (e) => {
     if (e.code !== 'Space' || e.repeat) return;
@@ -287,6 +320,7 @@
   });
 
   buildBeats();
+  updateGroupings();
   applyBpm(bpm, true);
   updateTransport();
 })();
