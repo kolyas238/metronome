@@ -496,6 +496,50 @@ select {
   outline-offset: 2px;
 }
 
+.sync-modes {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sync-modes .btn-small[aria-pressed="true"] {
+  border-color: var(--accent-strong);
+  color: var(--accent-strong);
+}
+
+.sync-status {
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sync-status.good { color: #4ade80; }
+
+.sync-status.warn { color: var(--accent-strong); }
+
+.sync-status.bad { color: var(--danger); }
+
+.mic-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.mic-meter {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+#micLevel {
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  transition: width 0.1s linear;
+}
+
 @media (max-width: 360px) {
   .controls { padding: 14px; }
   .buttons { flex-direction: column; }

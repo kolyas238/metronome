@@ -157,8 +157,14 @@
   }
 
   function playVoice(id, kind, time) {
-    const v = VOICES[id] || VOICES.click;
-    const p = v[kind] || v.beat;
+    let v = VOICES[id] || VOICES.click;
+    let p = v[kind] || v.beat;
+    if (syncMode !== 'off') {
+      // Синк-тембр: хост 1000 Гц, ведомый — свой тон; акцент вдвое громче обычного.
+      id = 'click';
+      v = { attack: 0.002 };
+      p = { f: syncMode === 'host' ? HOST_SYNC_F : ownTone, gain: kind === 'accent' ? 0.7 : 0.35, dur: 0.05 };
+    }
     const stopAt = time + p.dur + 0.02;
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0, time);
@@ -234,6 +240,11 @@
     const accent = Boolean(accents[beat]);
     playVoice(voice, accent ? 'accent' : 'beat', time);
     visualQueue.push({ beat, time, accent });
+    if (synth && syncMode === 'follow' && syncLocked) {
+      // Тестовый хук: свой onset имитирует микрофон, услышавший собственный удар.
+      const delay = Math.max(0, (time - ctx.currentTime) * 1000);
+      setTimeout(() => handleOnset('own', time + SYNTH_OWN_DELAY, 0.5), delay);
+    }
   }
 
   function scheduler() {
@@ -243,6 +254,17 @@
     // В фоне rAF не работает: чистим устаревшие визуальные события, чтобы очередь не росла.
     // Запас 0.1 с, чтобы не отобрать событие у кадра rAF, который вот-вот его отрендерит.
     while (visualQueue.length && visualQueue[0].time < now - 0.1) visualQueue.shift();
+    if (syncMode === 'follow' && syncLocked && running && lastHostT !== null && now - lastHostT > 2 * 60 / bpm) {
+      hostSilent = true;
+      running = false;
+      timerOnStop();
+      stopTimer();
+      cancelPendingClicks();
+      for (const d of dots) d.classList.remove('active');
+      updateTransport();
+      setSyncStatus('хост молчит', 'warn');
+      return;
+    }
     const horizon = now + (document.hidden && !worker ? LOOKAHEAD_HIDDEN_S : LOOKAHEAD_S);
     while (nextNoteTime < horizon) {
       scheduleClick(nextBeat, nextNoteTime);
@@ -315,10 +337,7 @@
     updateTransport();
   }
 
-  function stop() {
-    running = false;
-    timerOnStop();
-    stopTimer();
+  function cancelPendingClicks() {
     if (ctx) {
       const now = ctx.currentTime;
       for (const { sources, gain } of activeClicks) {
@@ -333,6 +352,13 @@
     }
     activeClicks.length = 0;
     visualQueue.length = 0;
+  }
+
+  function stop() {
+    running = false;
+    timerOnStop();
+    stopTimer();
+    cancelPendingClicks();
     for (const d of dots) d.classList.remove('active');
     pulseRing.classList.remove('pulse', 'pulse-accent');
     updateTransport();
@@ -356,11 +382,16 @@
     if (writeField) numberField.value = String(bpm);
   }
 
+  function followLocked() {
+    return syncMode === 'follow' && syncLocked;
+  }
+
   function syncDots() {
     for (let i = 0; i < dots.length; i++) {
       dots[i].classList.toggle('accent', accents[i]);
       dots[i].setAttribute('aria-pressed', String(accents[i]));
       dots[i].setAttribute('aria-label', 'Доля ' + (i + 1) + (accents[i] ? ', акцент' : ''));
+      dots[i].disabled = followLocked();
     }
   }
 
@@ -585,6 +616,14 @@
   }
 
   function resetSettings() {
+    if (syncMode === 'follow') {
+      setVolume(VOL_DEFAULT);
+      voice = 'click';
+      updateVoiceUI();
+      persistSound();
+      showToast('Личные настройки сброшены', null);
+      return;
+    }
     manualBpm(120, true);
     meterSelect.value = '4';
     beatsPerMeasure = 4;
@@ -682,10 +721,11 @@
     const elapsed = autoElapsed();
     const remain = Math.max(0, intervalMs - elapsed);
     const target = Math.min(autoCap, bpm + autoStep);
-    autoFieldsEl.classList.toggle('disabled', !autoEnabled);
-    autoNField.disabled = !autoEnabled;
-    autoMField.disabled = !autoEnabled;
-    autoCapField.disabled = !autoEnabled;
+    const autoLocked = !autoEnabled || followLocked();
+    autoFieldsEl.classList.toggle('disabled', autoLocked);
+    autoNField.disabled = autoLocked;
+    autoMField.disabled = autoLocked;
+    autoCapField.disabled = autoLocked;
     autoBadgeEl.hidden = !(autoEnabled && autoCapReached);
     autoBadgeEl.textContent = 'Потолок ' + autoCap + ' достигнут';
     if (!autoEnabled) {
@@ -700,6 +740,322 @@
     const pct = autoEnabled && !autoCapReached ? Math.min(100, (elapsed / intervalMs) * 100) : 0;
     autoProgressEl.style.width = pct + '%';
   }
+
+  const SYNC_TONES = [1500, 1700, 1900, 2100];
+  const HOST_SYNC_F = 1000;
+  const PLL_STEP_MS = 5;
+  const SYNTH_OWN_DELAY = 0.03;
+  const WORKLET_SRC = `
+class SyncDetector extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    this.sr = sampleRate;
+    this.bands = (options.processorOptions && options.processorOptions.bands) || [];
+    this.reset();
+    this.frame = 0;
+    this.lvlFrame = 0;
+    this.port.onmessage = (e) => {
+      if (e.data && e.data.type === 'bands') { this.bands = e.data.bands; this.reset(); }
+    };
+  }
+  reset() {
+    this.f = this.bands.map((b) => this.coeffs(b.f));
+    this.env = this.bands.map(() => 0);
+    this.floor = this.bands.map(() => 0.002);
+    this.last = this.bands.map(() => -1);
+  }
+  coeffs(fc) {
+    const w = 2 * Math.PI * fc / this.sr;
+    const al = Math.sin(w) / 20;
+    const a0 = 1 + al;
+    return { b0: al / a0, b2: -al / a0, a1: (-2 * Math.cos(w)) / a0, a2: (1 - al) / a0, x1: 0, x2: 0, y1: 0, y2: 0 };
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    let sum = 0;
+    for (let i = 0; i < ch.length; i++) {
+      const x = ch[i];
+      sum += x * x;
+      for (let b = 0; b < this.bands.length; b++) {
+        const f = this.f[b];
+        const y = f.b0 * x + f.b2 * f.x2 - f.a1 * f.y1 - f.a2 * f.y2;
+        f.x2 = f.x1; f.x1 = x; f.y2 = f.y1; f.y1 = y;
+        const a = Math.abs(y);
+        this.env[b] = a > this.env[b] ? a : this.env[b] * 0.999;
+        if (a < this.env[b]) this.floor[b] = this.floor[b] * 0.999 + a * 0.001;
+        const thr = Math.max(this.floor[b] * 8, 0.01);
+        const t = (this.frame + i) / this.sr;
+        if (this.env[b] > thr && t - this.last[b] > 0.12) {
+          this.last[b] = t;
+          this.port.postMessage({ type: 'onset', band: this.bands[b].name, t: t, energy: this.env[b] });
+        }
+      }
+    }
+    this.frame += ch.length;
+    if (this.frame - this.lvlFrame > this.sr * 0.05) {
+      this.lvlFrame = this.frame;
+      this.port.postMessage({ type: 'level', rms: Math.sqrt(sum / ch.length) });
+    }
+    return true;
+  }
+}
+registerProcessor('sync-detector', SyncDetector);
+`;
+
+  const modeHostBtn = document.getElementById('modeHost');
+  const modeFollowBtn = document.getElementById('modeFollow');
+  const modeStopBtn = document.getElementById('modeStop');
+  const ownToneSelect = document.getElementById('ownTone');
+  const micLevelEl = document.getElementById('micLevel');
+  const syncStatusEl = document.getElementById('syncStatus');
+  const followBadgeEl = document.getElementById('followBadge');
+
+  let syncMode = 'off';
+  let ownTone = SYNC_TONES[Math.floor(Math.random() * SYNC_TONES.length)];
+  let micStream = null;
+  let micSource = null;
+  let micNode = null;
+  let workletReady = null;
+  let hostOnsets = [];
+  let lastHostT = null;
+  let hostCount = 0;
+  let syncLocked = false;
+  let hostSilent = false;
+  let pllOffset = 0;
+  let eCaptured = false;
+  let micLevel = 0;
+  let synthTimer = null;
+  let nextSynthHostT = 0;
+  let synthCount = 0;
+  const urlParams = new URLSearchParams(location.search);
+  const debug = urlParams.has('debug');
+  const synth = urlParams.has('synth');
+
+  function setSyncStatus(text, cls) {
+    syncStatusEl.textContent = text;
+    syncStatusEl.className = 'sync-status' + (cls ? ' ' + cls : '');
+  }
+
+  function updateSyncControls() {
+    const locked = followLocked();
+    slider.disabled = locked;
+    numberField.disabled = locked;
+    accentPreset.disabled = locked;
+    startBtn.disabled = locked;
+    tapBtn.disabled = locked;
+    autoToggleEl.disabled = locked;
+    for (const key of Object.keys(groupBtns)) groupBtns[key].disabled = locked;
+    for (const d of dots) d.disabled = locked;
+    ownToneSelect.disabled = syncMode !== 'follow';
+    modeStopBtn.disabled = syncMode === 'off';
+    modeHostBtn.setAttribute('aria-pressed', String(syncMode === 'host'));
+    modeFollowBtn.setAttribute('aria-pressed', String(syncMode === 'follow'));
+    followBadgeEl.hidden = !locked;
+    renderAuto();
+  }
+
+  function syncBands() {
+    return [{ name: 'host', f: HOST_SYNC_F }, { name: 'own', f: ownTone }];
+  }
+
+  function syncMedian(xs) {
+    const s = xs.slice().sort((a, b) => a - b);
+    const m = s.length >> 1;
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  }
+
+  async function attachMic() {
+    ensureAudio();
+    if (!workletReady) {
+      const url = URL.createObjectURL(new Blob([WORKLET_SRC], { type: 'application/javascript' }));
+      workletReady = ctx.audioWorklet.addModule(url);
+    }
+    await workletReady;
+    micNode = new AudioWorkletNode(ctx, 'sync-detector', { processorOptions: { bands: syncBands() } });
+    micNode.port.onmessage = (e) => {
+      const m = e.data;
+      if (m.type === 'onset') handleOnset(m.band, m.t, m.energy);
+      else if (m.type === 'level') micLevel = m.rms;
+    };
+    micSource = ctx.createMediaStreamSource(micStream);
+    micSource.connect(micNode);
+  }
+
+  function detachMic() {
+    if (micNode) {
+      micNode.port.onmessage = null;
+      micNode.disconnect();
+      micNode = null;
+    }
+    if (micSource) {
+      micSource.disconnect();
+      micSource = null;
+    }
+    if (micStream) {
+      for (const t of micStream.getTracks()) t.stop();
+      micStream = null;
+    }
+    micLevel = 0;
+  }
+
+  function stopSync(silent) {
+    clearInterval(synthTimer);
+    synthTimer = null;
+    detachMic();
+    syncMode = 'off';
+    syncLocked = false;
+    hostSilent = false;
+    pllOffset = 0;
+    eCaptured = false;
+    hostOnsets = [];
+    lastHostT = null;
+    hostCount = 0;
+    if (running) stop();
+    setSyncStatus('локально', '');
+    updateSyncControls();
+    if (!silent) showToast('Синхронизация выключена', null);
+  }
+
+  function startHost() {
+    stopSync(true);
+    syncMode = 'host';
+    setSyncStatus('ведущий: 1000 Гц', 'good');
+    updateSyncControls();
+  }
+
+  async function startFollow() {
+    stopSync(true);
+    syncMode = 'follow';
+    setSyncStatus('слушаю…', 'warn');
+    updateSyncControls();
+    if (synth) {
+      beginSynth();
+      return;
+    }
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      });
+    } catch (err) {
+      syncMode = 'off';
+      setSyncStatus('локально', '');
+      updateSyncControls();
+      showToast('Микрофон недоступен — локальный режим', null);
+      return;
+    }
+    try {
+      await attachMic();
+    } catch (err) {
+      detachMic();
+      syncMode = 'off';
+      setSyncStatus('локально', '');
+      updateSyncControls();
+      showToast('AudioWorklet недоступен — локальный режим', null);
+    }
+  }
+
+  function beginSynth() {
+    ensureAudio();
+    nextSynthHostT = ctx.currentTime + 0.3;
+    synthCount = 0;
+    synthTimer = setInterval(() => {
+      if (!ctx || syncMode !== 'follow') return;
+      while (nextSynthHostT < ctx.currentTime + 0.05) {
+        const i = synthCount++;
+        handleOnset('host', nextSynthHostT, i % 4 === 0 ? 0.8 : 0.35);
+        nextSynthHostT += 0.5;
+      }
+    }, 25);
+  }
+
+  function anchorSync() {
+    if (!syncLocked || lastHostT === null || !ctx) return;
+    cancelPendingClicks();
+    nextNoteTime = lastHostT + 60 / bpm + pllOffset;
+    nextBeat = hostCount % beatsPerMeasure;
+    scheduler();
+  }
+
+  function startSyncPlayback() {
+    ensureAudio();
+    if (running) return;
+    running = true;
+    timerOnPlay();
+    startTimer();
+    requestAnimationFrame(visualLoop);
+    updateTransport();
+    anchorSync();
+  }
+
+  function handleOnset(band, t, energy) {
+    if (syncMode !== 'follow') return;
+    if (debug) console.log('[sync] onset', band, t.toFixed(4), energy.toFixed(3));
+    if (band === 'host') {
+      hostOnsets.push({ t, energy });
+      if (hostOnsets.length > 16) hostOnsets.shift();
+      lastHostT = t;
+      hostCount++;
+      if (hostOnsets.length >= 4) {
+        const iv = [];
+        for (let i = 1; i < hostOnsets.length; i++) iv.push((hostOnsets[i].t - hostOnsets[i - 1].t) * 1000);
+        const med = syncMedian(iv.slice(-8));
+        if (med > 0) {
+          const nb = Math.min(BPM_MAX, Math.max(BPM_MIN, Math.round(60000 / med)));
+          if (nb !== bpm) {
+            applyBpm(nb, true);
+            if (syncLocked) anchorSync();
+          }
+        }
+      }
+      const strong = energy > syncMedian(hostOnsets.map((o) => o.energy)) * 1.5;
+      accents[(hostCount - 1) % beatsPerMeasure] = strong;
+      syncDots();
+      if (!syncLocked && hostOnsets.length >= 4) {
+        syncLocked = true;
+        eCaptured = false;
+        setSyncStatus('ловлю ритм', 'warn');
+        updateSyncControls();
+        startSyncPlayback();
+      } else if (hostSilent) {
+        hostSilent = false;
+        setSyncStatus('ловлю ритм', 'warn');
+        startSyncPlayback();
+      }
+      if (debug) console.log('[sync] bpm', bpm, 'offset', (pllOffset * 1000).toFixed(1));
+      return;
+    }
+    if (!syncLocked) return;
+    let host = null;
+    let best = 0.25;
+    for (const o of hostOnsets) {
+      const d = Math.abs(t - o.t);
+      if (d < best) {
+        best = d;
+        host = o;
+      }
+    }
+    if (!host) return;
+    const e = t - host.t;
+    if (!eCaptured) {
+      pllOffset -= e;
+      eCaptured = true;
+    } else {
+      pllOffset -= Math.max(-PLL_STEP_MS, Math.min(PLL_STEP_MS, e * 1000)) / 1000;
+    }
+    anchorSync();
+    const ms = Math.round(Math.abs(e) * 1000);
+    setSyncStatus('в унисоне ±' + ms + ' мс', ms < 10 ? 'good' : ms < 30 ? 'warn' : 'bad');
+    if (debug) console.log('[sync] e', (e * 1000).toFixed(1), 'offset', (pllOffset * 1000).toFixed(1), 'bpm', bpm);
+  }
+
+  modeHostBtn.addEventListener('click', startHost);
+  modeFollowBtn.addEventListener('click', startFollow);
+  modeStopBtn.addEventListener('click', () => stopSync(false));
+  ownToneSelect.addEventListener('change', () => {
+    ownTone = Number(ownToneSelect.value);
+    if (micNode) micNode.port.postMessage({ type: 'bands', bands: syncBands() });
+  });
 
   startBtn.addEventListener('click', toggle);
   tapBtn.addEventListener('click', tapTempo);
@@ -809,7 +1165,7 @@
   document.addEventListener('keydown', (e) => {
     const t = e.target;
     if (e.code === 'Space') {
-      if (e.repeat) return;
+      if (e.repeat || followLocked()) return;
       if (t && (t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && t.type === 'checkbox'))) return;
       e.preventDefault();
       toggle();
@@ -842,10 +1198,13 @@
   autoNField.value = String(autoMinutes);
   autoMField.value = String(autoStep);
   autoCapField.value = String(autoCap);
+  ownToneSelect.value = String(ownTone);
+  updateSyncControls();
   renderPractice();
   renderAuto();
   setInterval(() => {
     renderPractice();
     renderAuto();
+    micLevelEl.style.width = Math.min(100, Math.round(micLevel * 300)) + '%';
   }, UI_EVERY_MS);
 })();

@@ -117,6 +117,32 @@
       </div>
       <div class="auto-progress"><div class="auto-progress-fill" id="autoProgress"></div></div>
     </section>
+
+    <section class="controls sync-panel" aria-label="Акустическая синхронизация">
+      <div class="auto-head">
+        <span class="auto-title">Синхронизация</span>
+        <span class="sync-status" id="syncStatus">локально</span>
+      </div>
+      <div class="sync-modes">
+        <button type="button" class="btn-small" id="modeHost" aria-pressed="false">Я ведущий</button>
+        <button type="button" class="btn-small" id="modeFollow" aria-pressed="false">По слуху</button>
+        <button type="button" class="btn-small" id="modeStop" disabled>Стоп синхронизации</button>
+      </div>
+      <div class="meter-row">
+        <label for="ownTone">Свой тон</label>
+        <select id="ownTone" aria-label="Свой тон ведомого">
+          <option value="1500">1500 Гц</option>
+          <option value="1700">1700 Гц</option>
+          <option value="1900">1900 Гц</option>
+          <option value="2100">2100 Гц</option>
+        </select>
+        <span class="badge" id="followBadge" hidden>ведомый по слуху</span>
+      </div>
+      <div class="mic-row">
+        <span class="voice-label">Микрофон</span>
+        <div class="mic-meter" aria-hidden="true"><div id="micLevel"></div></div>
+      </div>
+    </section>
   </main>
 
   <div class="toast" id="toast" role="status" hidden>
