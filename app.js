@@ -1110,13 +1110,18 @@
     if (!fb || !authUser || sess) return;
     const api = fb.api;
     let code = '';
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const candidate = genCode();
-      const snap = await api.get(api.ref(fb.db, 'sessions/' + candidate));
-      if (!snap.exists()) {
-        code = candidate;
-        break;
+    try {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const candidate = genCode();
+        const snap = await api.get(api.ref(fb.db, 'sessions/' + candidate));
+        if (!snap.exists()) {
+          code = candidate;
+          break;
+        }
       }
+    } catch (err) {
+      showToast('Сессия не создана: ' + (err && err.code ? err.code : 'сеть'), null);
+      return;
     }
     if (!code) {
       showToast('Не удалось подобрать код, попробуйте ещё раз', null);
@@ -1130,11 +1135,11 @@
         state: { running: false, bpm, sig: beatsPerMeasure, accents: accents.slice(), startAtServerMs: 0, epoch: 1 },
         participants: { [uid]: { name: authUser.displayName || 'Гость', joinedAt: Date.now() } },
       });
+      await enterSession(code, true);
     } catch (err) {
-      showToast('Сессия не создана: правила или сеть', null);
+      showToast('Сессия не создана: ' + (err && err.code ? err.code : 'сеть'), null);
       return;
     }
-    await enterSession(code, true);
     showToast('Сессия ' + code + ' создана', null);
   }
 
@@ -1146,7 +1151,13 @@
       return;
     }
     ensureAudio();
-    const ok = await enterSession(code, false);
+    let ok = false;
+    try {
+      ok = await enterSession(code, false);
+    } catch (err) {
+      showToast('Не удалось войти: ' + (err && err.code ? err.code : 'сеть'), null);
+      return;
+    }
     if (ok) {
       joinCodeField.value = '';
       showToast('Вы в сессии ' + code, null);
