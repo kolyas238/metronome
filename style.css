@@ -254,6 +254,49 @@ select {
   font-size: 0.9rem;
 }
 
+.voice-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.voice-label {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.voices {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.voice {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 2px;
+  font: inherit;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  background: var(--bg);
+  color: var(--muted);
+  border: none;
+  border-right: 1px solid var(--border);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.voice:last-child { border-right: none; }
+
+.voice:hover { color: var(--text); }
+
+.voice[aria-pressed="true"] {
+  background: rgba(251, 191, 36, 0.16);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
 .buttons { display: flex; gap: 12px; }
 
 .btn {

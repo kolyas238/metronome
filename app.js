@@ -15,6 +15,33 @@
     '223': [0, 2, 4],
     '232': [0, 2, 5],
   };
+  const VOICES = {
+    click: {
+      attack: 0.002,
+      accent: { f: 1500, gain: 1.0, dur: 0.05 },
+      beat: { f: 1000, gain: 0.6, dur: 0.04 },
+      sub: { f: 800, gain: 0.3, dur: 0.03 },
+    },
+    beep: {
+      attack: 0.005,
+      accent: { f: 1320, gain: 0.5, dur: 0.09 },
+      beat: { f: 880, gain: 0.32, dur: 0.07 },
+      sub: { f: 660, gain: 0.18, dur: 0.05 },
+    },
+    wood: {
+      attack: 0.002,
+      accent: { f: 1050, gain: 0.8, dur: 0.06 },
+      beat: { f: 800, gain: 0.5, dur: 0.05 },
+      sub: { f: 620, gain: 0.28, dur: 0.04 },
+    },
+    cowbell: {
+      attack: 0.002,
+      accent: { f: 800, gain: 0.55, dur: 0.3 },
+      beat: { f: 640, gain: 0.35, dur: 0.22 },
+      sub: { f: 520, gain: 0.2, dur: 0.16 },
+    },
+  };
+  const VOICE_ORDER = ['click', 'beep', 'wood', 'cowbell'];
   const LS_SESSION = 'metronome.practice.session';
   const LS_TOTAL = 'metronome.practice.total';
   const LS_AUTO = 'metronome.auto';
@@ -36,6 +63,12 @@
     '322': document.getElementById('group322'),
     '223': document.getElementById('group223'),
     '232': document.getElementById('group232'),
+  };
+  const voiceBtns = {
+    click: document.getElementById('voiceClick'),
+    beep: document.getElementById('voiceBeep'),
+    wood: document.getElementById('voiceWood'),
+    cowbell: document.getElementById('voiceCowbell'),
   };
   const practiceTimeEl = document.getElementById('practiceTime');
   const totalTimeEl = document.getElementById('totalTime');
@@ -66,9 +99,11 @@
   let running = false;
   let volume = VOL_DEFAULT;
   let muted = false;
+  let voice = 'click';
 
   let ctx = null;
   let master = null;
+  let noiseBuffer = null;
   let nextNoteTime = 0;
   let nextBeat = 0;
   const activeClicks = [];
@@ -111,33 +146,93 @@
     if (ctx.state === 'suspended') ctx.resume();
   }
 
-  function scheduleClick(beat, time) {
-    const accent = Boolean(accents[beat]);
-    const osc = ctx.createOscillator();
+  function getNoiseBuffer() {
+    if (!noiseBuffer) {
+      const len = Math.floor(ctx.sampleRate * 0.1);
+      noiseBuffer = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = noiseBuffer.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    }
+    return noiseBuffer;
+  }
+
+  function playVoice(id, kind, time) {
+    const v = VOICES[id] || VOICES.click;
+    const p = v[kind] || v.beat;
+    const stopAt = time + p.dur + 0.02;
     const gain = ctx.createGain();
-    const peak = accent ? 1.0 : 0.6;
-    const dur = accent ? 0.05 : 0.04;
-
-    osc.type = 'sine';
-    osc.frequency.value = accent ? 1500 : 1000;
     gain.gain.setValueAtTime(0, time);
-    gain.gain.linearRampToValueAtTime(peak, time + 0.003);
-    gain.gain.exponentialRampToValueAtTime(0.0001, time + dur);
-
-    osc.connect(gain);
+    gain.gain.linearRampToValueAtTime(p.gain, time + v.attack);
+    gain.gain.exponentialRampToValueAtTime(0.0001, time + p.dur);
     gain.connect(master);
-    osc.start(time);
-    osc.stop(time + dur + 0.02);
+    const sources = [];
+    const nodes = [gain];
 
-    const rec = { osc, gain };
+    if (id === 'cowbell') {
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = p.f * 2;
+      bp.Q.value = 1.5;
+      bp.connect(gain);
+      nodes.push(bp);
+      for (const ratio of [1, 1.48]) {
+        const osc = ctx.createOscillator();
+        osc.type = 'square';
+        osc.frequency.value = p.f * ratio;
+        osc.connect(bp);
+        osc.start(time);
+        osc.stop(stopAt);
+        sources.push(osc);
+        nodes.push(osc);
+      }
+    } else {
+      const osc = ctx.createOscillator();
+      osc.type = id === 'beep' ? 'square' : id === 'wood' ? 'triangle' : 'sine';
+      if (id === 'wood') {
+        osc.frequency.setValueAtTime(p.f * 1.7, time);
+        osc.frequency.exponentialRampToValueAtTime(p.f, time + 0.025);
+      } else {
+        osc.frequency.value = p.f;
+      }
+      osc.connect(gain);
+      osc.start(time);
+      osc.stop(stopAt);
+      sources.push(osc);
+      nodes.push(osc);
+
+      if (id === 'wood') {
+        const noise = ctx.createBufferSource();
+        noise.buffer = getNoiseBuffer();
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = p.f * 2.4;
+        bp.Q.value = 1.2;
+        const ng = ctx.createGain();
+        ng.gain.setValueAtTime(0, time);
+        ng.gain.linearRampToValueAtTime(p.gain * 0.25, time + 0.001);
+        ng.gain.exponentialRampToValueAtTime(0.0001, time + 0.025);
+        noise.connect(bp);
+        bp.connect(ng);
+        ng.connect(master);
+        noise.start(time);
+        noise.stop(time + 0.03);
+        sources.push(noise);
+        nodes.push(bp, ng, noise);
+      }
+    }
+
+    const rec = { sources, gain, nodes };
     activeClicks.push(rec);
-    osc.onended = () => {
-      osc.disconnect();
-      gain.disconnect();
+    sources[0].onended = () => {
+      for (const n of nodes) n.disconnect();
       const i = activeClicks.indexOf(rec);
       if (i !== -1) activeClicks.splice(i, 1);
     };
+  }
 
+  function scheduleClick(beat, time) {
+    const accent = Boolean(accents[beat]);
+    playVoice(voice, accent ? 'accent' : 'beat', time);
     visualQueue.push({ beat, time, accent });
   }
 
@@ -226,12 +321,14 @@
     stopTimer();
     if (ctx) {
       const now = ctx.currentTime;
-      for (const { osc, gain } of activeClicks) {
+      for (const { sources, gain } of activeClicks) {
         try {
           gain.gain.cancelScheduledValues(now);
           gain.gain.setTargetAtTime(0, now, 0.005);
-          osc.stop(now + 0.03);
         } catch (err) { /* узел уже остановлен */ }
+        for (const s of sources) {
+          try { s.stop(now + 0.03); } catch (err) { /* источник уже остановлен */ }
+        }
       }
     }
     activeClicks.length = 0;
@@ -457,16 +554,34 @@
     persistSound();
   }
 
+  function updateVoiceUI() {
+    for (const key of VOICE_ORDER) {
+      voiceBtns[key].setAttribute('aria-pressed', String(key === voice));
+    }
+  }
+
+  function setVoice(id, preview) {
+    if (!VOICES[id]) return;
+    voice = id;
+    updateVoiceUI();
+    persistSound();
+    if (preview && !muted) {
+      ensureAudio();
+      playVoice(voice, 'accent', ctx.currentTime + 0.01);
+    }
+  }
+
   function loadSound() {
     try {
       const raw = JSON.parse(localStorage.getItem(LS_SOUND) || '{}');
       volume = Math.round(clampNum(raw.volume, 0, 100, VOL_DEFAULT));
       muted = Boolean(raw.muted);
+      voice = VOICES[raw.voice] ? raw.voice : 'click';
     } catch (err) { /* останутся дефолты */ }
   }
 
   function persistSound() {
-    lsSet(LS_SOUND, JSON.stringify({ volume, muted }));
+    lsSet(LS_SOUND, JSON.stringify({ volume, muted, voice }));
   }
 
   function resetSettings() {
@@ -479,6 +594,8 @@
     buildBeats();
     updateGroupings();
     setVolume(VOL_DEFAULT);
+    voice = 'click';
+    updateVoiceUI();
     autoEnabled = false;
     autoMinutes = 2;
     autoStep = 5;
@@ -621,6 +738,10 @@
     groupBtns[key].addEventListener('click', () => applyGrouping(key));
   });
 
+  VOICE_ORDER.forEach((key) => {
+    voiceBtns[key].addEventListener('click', () => setVoice(key, true));
+  });
+
   resetBtn.addEventListener('click', resetSession);
   toastUndoBtn.addEventListener('click', () => {
     if (undoFn) undoFn();
@@ -696,7 +817,12 @@
     }
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-    if (e.code === 'KeyM') toggleMute();
+    if (e.code === 'KeyM') {
+      toggleMute();
+      return;
+    }
+    const m = /^(?:Digit|Numpad)([1-4])$/.exec(e.code);
+    if (m) setVoice(VOICE_ORDER[Number(m[1]) - 1], true);
   });
 
   document.addEventListener('visibilitychange', () => {
@@ -710,6 +836,7 @@
   loadSound();
   renderVolume();
   updateMuteUI();
+  updateVoiceUI();
   loadAuto();
   autoToggleEl.checked = autoEnabled;
   autoNField.value = String(autoMinutes);

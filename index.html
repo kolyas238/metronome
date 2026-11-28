@@ -81,12 +81,22 @@
         <button type="button" class="btn grouping" id="group232">2+3+2</button>
       </div>
 
+      <div class="voice-row">
+        <span class="voice-label" id="voiceLabel">Тембр</span>
+        <div class="voices" role="group" aria-labelledby="voiceLabel">
+          <button type="button" class="voice" id="voiceClick" aria-pressed="true">Клик</button>
+          <button type="button" class="voice" id="voiceBeep" aria-pressed="false">Бип</button>
+          <button type="button" class="voice" id="voiceWood" aria-pressed="false">Вудблок</button>
+          <button type="button" class="voice" id="voiceCowbell" aria-pressed="false">Ковбелл</button>
+        </div>
+      </div>
+
       <div class="buttons">
         <button id="startBtn" class="btn primary" aria-pressed="false">Старт</button>
         <button id="tapBtn" class="btn">Tap tempo</button>
       </div>
 
-      <p class="hint">Пробел — старт/стоп · M — mute · клик по доле — акцент</p>
+      <p class="hint">Пробел — старт/стоп · M — mute · 1–4 — тембр · клик по доле — акцент</p>
 
       <button type="button" class="btn-small reset-settings" id="resetSettings">Сброс настроек</button>
     </section>
