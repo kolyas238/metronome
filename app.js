@@ -169,6 +169,8 @@
   let bpmPublishTimer = null;
   let pendingBpm = null;
   let avatarUrl = null;
+  let schedPrevWall = null;
+  let schedPrevCtx = null;
 
   const WORKER_SOURCE =
     'let id=null;onmessage=function(e){if(e.data==="start"){if(id===null){id=setInterval(function(){postMessage("tick")},' +
@@ -283,6 +285,15 @@
     // В фоне rAF не работает: чистим устаревшие визуальные события, чтобы очередь не росла.
     // Запас 0.1 с, чтобы не отобрать событие у кадра rAF, который вот-вот его отрендерит.
     while (visualQueue.length && visualQueue[0].time < now - 0.1) visualQueue.shift();
+    if (sess) {
+      // Фоновая вкладка/окно может заморозить audio-часы: якорь server→ctx уплывает.
+      const wall = serverNowMs();
+      const ctxMs = now * 1000;
+      const drift = schedPrevWall === null ? 0 : (wall - schedPrevWall) - (ctxMs - schedPrevCtx);
+      schedPrevWall = wall;
+      schedPrevCtx = ctxMs;
+      if (Math.abs(drift) > 250) reanchor();
+    }
     const horizon = now + (document.hidden && !worker ? LOOKAHEAD_HIDDEN_S : LOOKAHEAD_S);
     while (nextNoteTime < horizon) {
       scheduleClick(nextBeat, nextNoteTime);
@@ -392,6 +403,8 @@
 
   function localStop() {
     running = false;
+    schedPrevWall = null;
+    schedPrevCtx = null;
     timerOnStop();
     stopTimer();
     cancelPending();
