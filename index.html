@@ -8,7 +8,20 @@
 </head>
 <body>
   <main class="app">
-    <h1 class="title">Метроном</h1>
+    <header class="app-head">
+      <h1 class="title">Метроном</h1>
+      <button type="button" class="btn-mute" id="muteBtn" aria-pressed="false" aria-label="Выключить звук" title="Mute (M)">
+        <svg id="muteIconOn" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M3 9v6h4l5 5V4L7 9H3z"/>
+          <path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/>
+          <path d="M14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
+        </svg>
+        <svg id="muteIconOff" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden>
+          <path d="M3 9v6h4l5 5V4L7 9H3z"/>
+          <path d="M16 9.5l5 5M21 9.5l-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/>
+        </svg>
+      </button>
+    </header>
 
     <section class="display" aria-live="off">
       <div class="pulse-ring" id="pulseRing"></div>
@@ -25,6 +38,15 @@
     </div>
 
     <section class="controls">
+      <div class="volume-row">
+        <svg class="vol-icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M3 9v6h4l5 5V4L7 9H3z"/>
+          <path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/>
+        </svg>
+        <input type="range" id="volSlider" min="0" max="100" step="1" value="80" aria-label="Громкость, проценты">
+        <span class="vol-value" id="volValue">80%</span>
+      </div>
+
       <div class="tempo-row">
         <input type="range" id="bpmSlider" min="30" max="240" step="1" value="120" aria-label="Темп, BPM">
         <input type="number" id="bpmNumber" min="30" max="240" step="1" value="120" inputmode="numeric" aria-label="Темп, числовое значение">
@@ -64,7 +86,9 @@
         <button id="tapBtn" class="btn">Tap tempo</button>
       </div>
 
-      <p class="hint">Пробел — старт/стоп · клик по доле — акцент</p>
+      <p class="hint">Пробел — старт/стоп · M — mute · клик по доле — акцент</p>
+
+      <button type="button" class="btn-small reset-settings" id="resetSettings">Сброс настроек</button>
     </section>
 
     <section class="controls auto-panel" aria-label="Автоускорение">

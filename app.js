@@ -18,6 +18,8 @@
   const LS_SESSION = 'metronome.practice.session';
   const LS_TOTAL = 'metronome.practice.total';
   const LS_AUTO = 'metronome.auto';
+  const LS_SOUND = 'metronome.sound';
+  const VOL_DEFAULT = 80;
   const SAVE_EVERY_MS = 5000;
   const UI_EVERY_MS = 500;
   const TOAST_MS = 5000;
@@ -51,11 +53,19 @@
   const autoProgressEl = document.getElementById('autoProgress');
   const startBtn = document.getElementById('startBtn');
   const tapBtn = document.getElementById('tapBtn');
+  const muteBtn = document.getElementById('muteBtn');
+  const muteIconOn = document.getElementById('muteIconOn');
+  const muteIconOff = document.getElementById('muteIconOff');
+  const volSlider = document.getElementById('volSlider');
+  const volValue = document.getElementById('volValue');
+  const resetSettingsBtn = document.getElementById('resetSettings');
 
   let bpm = 120;
   let beatsPerMeasure = 4;
   let accents = [true, false, false, false];
   let running = false;
+  let volume = VOL_DEFAULT;
+  let muted = false;
 
   let ctx = null;
   let master = null;
@@ -95,7 +105,7 @@
       const AC = window.AudioContext || window.webkitAudioContext;
       ctx = new AC();
       master = ctx.createGain();
-      master.gain.value = 0.5;
+      master.gain.value = muted ? 0 : volume / 100;
       master.connect(ctx.destination);
     }
     if (ctx.state === 'suspended') ctx.resume();
@@ -409,6 +419,82 @@
     return Number.isFinite(x) ? Math.min(max, Math.max(min, x)) : fallback;
   }
 
+  function masterTarget() {
+    return muted ? 0 : volume / 100;
+  }
+
+  function applyMasterGain() {
+    if (master) master.gain.setTargetAtTime(masterTarget(), ctx.currentTime, 0.02);
+  }
+
+  function renderVolume() {
+    volSlider.value = String(volume);
+    volValue.textContent = volume + '%';
+  }
+
+  function updateMuteUI() {
+    muteBtn.setAttribute('aria-pressed', String(muted));
+    muteBtn.setAttribute('aria-label', muted ? 'Включить звук' : 'Выключить звук');
+    muteIconOn.hidden = muted;
+    muteIconOff.hidden = !muted;
+  }
+
+  function setVolume(value) {
+    volume = Math.round(clampNum(value, 0, 100, VOL_DEFAULT));
+    if (muted) {
+      muted = false;
+      updateMuteUI();
+    }
+    renderVolume();
+    applyMasterGain();
+    persistSound();
+  }
+
+  function toggleMute() {
+    muted = !muted;
+    updateMuteUI();
+    applyMasterGain();
+    persistSound();
+  }
+
+  function loadSound() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LS_SOUND) || '{}');
+      volume = Math.round(clampNum(raw.volume, 0, 100, VOL_DEFAULT));
+      muted = Boolean(raw.muted);
+    } catch (err) { /* останутся дефолты */ }
+  }
+
+  function persistSound() {
+    lsSet(LS_SOUND, JSON.stringify({ volume, muted }));
+  }
+
+  function resetSettings() {
+    manualBpm(120, true);
+    meterSelect.value = '4';
+    beatsPerMeasure = 4;
+    nextBeat = 0;
+    accents = [true, false, false, false];
+    accentPreset.value = 'first';
+    buildBeats();
+    updateGroupings();
+    setVolume(VOL_DEFAULT);
+    autoEnabled = false;
+    autoMinutes = 2;
+    autoStep = 5;
+    autoCap = 240;
+    autoCapReached = false;
+    autoToggleEl.checked = false;
+    autoNField.value = '2';
+    autoMField.value = '5';
+    autoCapField.value = '240';
+    resetAutoCountdown();
+    persistAuto();
+    renderAuto();
+    persistSound();
+    showToast('Настройки сброшены', null);
+  }
+
   function loadAuto() {
     try {
       const raw = JSON.parse(localStorage.getItem(LS_AUTO) || '{}');
@@ -500,6 +586,9 @@
 
   startBtn.addEventListener('click', toggle);
   tapBtn.addEventListener('click', tapTempo);
+  muteBtn.addEventListener('click', toggleMute);
+  volSlider.addEventListener('input', () => setVolume(Number(volSlider.value)));
+  resetSettingsBtn.addEventListener('click', resetSettings);
 
   slider.addEventListener('input', () => manualBpm(Number(slider.value), true));
 
@@ -597,11 +686,17 @@
   window.addEventListener('beforeunload', persistPractice);
 
   document.addEventListener('keydown', (e) => {
-    if (e.code !== 'Space' || e.repeat) return;
     const t = e.target;
-    if (t && (t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && t.type === 'checkbox'))) return;
-    e.preventDefault();
-    toggle();
+    if (e.code === 'Space') {
+      if (e.repeat) return;
+      if (t && (t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && t.type === 'checkbox'))) return;
+      e.preventDefault();
+      toggle();
+      return;
+    }
+    if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    if (e.code === 'KeyM') toggleMute();
   });
 
   document.addEventListener('visibilitychange', () => {
@@ -612,6 +707,9 @@
   updateGroupings();
   applyBpm(bpm, true);
   updateTransport();
+  loadSound();
+  renderVolume();
+  updateMuteUI();
   loadAuto();
   autoToggleEl.checked = autoEnabled;
   autoNField.value = String(autoMinutes);
