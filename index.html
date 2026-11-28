@@ -9,6 +9,7 @@
 <body>
   <main class="app">
     <header class="app-head">
+      <span class="net-chip local" id="netChip">локально</span>
       <h1 class="title">Метроном</h1>
       <button type="button" class="btn-mute" id="muteBtn" aria-pressed="false" aria-label="Выключить звук" title="Mute (M)">
         <svg id="muteIconOn" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -117,6 +118,51 @@
       </div>
       <div class="auto-progress"><div class="auto-progress-fill" id="autoProgress"></div></div>
     </section>
+
+    <section class="controls session-panel" aria-label="Сессия">
+      <div class="auto-head">
+        <span class="auto-title">Сессия</span>
+        <span class="sess-status local" id="sessStatus">локально</span>
+      </div>
+
+      <p class="sess-note" id="sessNote">Без входа всё работает локально.</p>
+
+      <div class="sess-auth">
+        <button type="button" class="btn-small" id="googleBtn">Войти через Google</button>
+        <span class="sess-user" id="sessUser" hidden>
+          <img class="sess-avatar" id="sessAvatar" alt="" width="24" height="24" referrerpolicy="no-referrer">
+          <span id="sessName"></span>
+          <button type="button" class="btn-small" id="signOutBtn">Выйти из аккаунта</button>
+        </span>
+      </div>
+
+      <div class="sess-lobby" id="sessLobby" hidden>
+        <button type="button" class="btn-small" id="createSession">Создать сессию</button>
+        <input type="text" id="joinCode" maxlength="6" placeholder="КОД" autocomplete="off" spellcheck="false" aria-label="Код сессии">
+        <button type="button" class="btn-small" id="joinSession">Войти</button>
+      </div>
+
+      <div class="sess-active" id="sessActive" hidden>
+        <span class="sess-code time" id="sessCode"></span>
+        <button type="button" class="btn-small" id="copyCode">Копировать код</button>
+        <button type="button" class="btn-small" id="copyLink">Копировать ссылку</button>
+        <button type="button" class="btn-small" id="leaveSession">Выйти</button>
+      </div>
+
+      <div class="sess-meta">
+        <span id="sessOffset">offset: 0 мс</span>
+        <span id="sessCount">участников: 0</span>
+        <span class="badge" id="hostBadge" hidden></span>
+      </div>
+
+      <div class="sess-participants" id="sessParticipants"></div>
+
+      <div class="volume-row trim-row">
+        <label class="voice-label" for="trimSlider">Подстройка, мс</label>
+        <input type="range" id="trimSlider" min="-100" max="100" step="1" value="0" aria-label="Подстройка, миллисекунды">
+        <span class="vol-value" id="trimValue">0 мс</span>
+      </div>
+    </section>
   </main>
 
   <div class="toast" id="toast" role="status" hidden>
@@ -124,6 +170,7 @@
     <button type="button" class="toast-undo" id="toastUndo">Отменить</button>
   </div>
 
+  <script src="./firebase-config.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

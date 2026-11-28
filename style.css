@@ -496,6 +496,143 @@ select {
   outline-offset: 2px;
 }
 
+.net-chip {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.net-chip.online {
+  color: #4ade80;
+  border-color: #4ade80;
+}
+
+.net-chip.connecting {
+  color: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+
+.sess-status {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.sess-status.online { color: #4ade80; }
+
+.sess-status.connecting { color: var(--accent-strong); }
+
+.sess-note {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.sess-auth {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sess-user {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+
+.sess-avatar {
+  border-radius: 50%;
+  background: var(--bg);
+}
+
+.sess-lobby {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#joinCode {
+  width: 6.5rem;
+  padding: 6px 8px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.95rem;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  text-align: center;
+}
+
+.sess-active {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sess-code {
+  padding: 4px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 1.05rem;
+  letter-spacing: 0.2em;
+  color: var(--accent-strong);
+}
+
+.sess-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sess-participants {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sess-participants:empty { display: none; }
+
+.sess-participant {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+  color: var(--text);
+}
+
+.sess-participant.host { border-color: var(--accent-strong); }
+
+.trim-row .voice-label {
+  flex: 0 0 auto;
+  margin-right: 0;
+}
+
+.btn-small:disabled,
+.btn:disabled,
+input:disabled,
+select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 @media (max-width: 360px) {
   .controls { padding: 14px; }
   .buttons { flex-direction: column; }
