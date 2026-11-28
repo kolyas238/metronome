@@ -46,22 +46,7 @@
   const LS_TOTAL = 'metronome.practice.total';
   const LS_AUTO = 'metronome.auto';
   const LS_SOUND = 'metronome.sound';
-  const LS_TRIM = 'metronome.trim';
-  const LS_ROOM = 'metronome.session';
   const VOL_DEFAULT = 80;
-  const CODE_LEN = 6;
-  const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-  const SDK_BASE = 'https://www.gstatic.com/firebasejs/10.12.2/';
-  const BPM_PUBLISH_MS = 80;
-  const LEAD_IN_MS = 400;
-  const CAL_SAMPLES = 16;
-  const CAL_GAP_MS = 60;
-  const LS_CLOCK = 'metronome.clock';
-  const CLOCK_FRESH_MS = 3600000;
-  const CAL_EVERY_MS = 30000;
-  const HOST_GRACE_MS = 5000;
-  const TRIM_MAX = 50;
-  const OFFSET_STEP_MS = 5;
   const SAVE_EVERY_MS = 5000;
   const UI_EVERY_MS = 500;
   const TOAST_MS = 5000;
@@ -107,31 +92,6 @@
   const volSlider = document.getElementById('volSlider');
   const volValue = document.getElementById('volValue');
   const resetSettingsBtn = document.getElementById('resetSettings');
-  const netChip = document.getElementById('netChip');
-  const sessStatusEl = document.getElementById('sessStatus');
-  const sessNoteEl = document.getElementById('sessNote');
-  const googleBtn = document.getElementById('googleBtn');
-  const sessUserEl = document.getElementById('sessUser');
-  const sessAvatarEl = document.getElementById('sessAvatar');
-  const sessNameEl = document.getElementById('sessName');
-  const signOutBtn = document.getElementById('signOutBtn');
-  const sessLobbyEl = document.getElementById('sessLobby');
-  const createSessionBtn = document.getElementById('createSession');
-  const joinCodeField = document.getElementById('joinCode');
-  const joinSessionBtn = document.getElementById('joinSession');
-  const sessActiveEl = document.getElementById('sessActive');
-  const sessCodeEl = document.getElementById('sessCode');
-  const copyCodeBtn = document.getElementById('copyCode');
-  const copyLinkBtn = document.getElementById('copyLink');
-  const leaveSessionBtn = document.getElementById('leaveSession');
-  const sessOffsetEl = document.getElementById('sessOffset');
-  const sessCountEl = document.getElementById('sessCount');
-  const hostBadgeEl = document.getElementById('hostBadge');
-  const sessParticipantsEl = document.getElementById('sessParticipants');
-  const trimSlider = document.getElementById('trimSlider');
-  const trimValueEl = document.getElementById('trimValue');
-  const sessQualityEl = document.getElementById('sessQuality');
-  const leadInEl = document.getElementById('leadIn');
 
   let bpm = 120;
   let beatsPerMeasure = 4;
@@ -169,31 +129,6 @@
   let autoElapsedMs = 0;
   let autoSegmentStart = null;
   let autoCapReached = false;
-
-  let fb = null;
-  let authUser = null;
-  let netState = 'local';
-  let sess = null;
-  let offsetSamples = [];
-  let offsetMs = 0;
-  let clockOffset = 0;
-  let appliedOffset = 0;
-  let clockRtt = 0;
-  let useInfoOffset = true;
-  let calibrating = false;
-  let lastCalAt = 0;
-  let calTimer = null;
-  let hostGoneAt = null;
-  let pausedByHost = false;
-  let btWarned = false;
-  let pendingGrid = null;
-  let trimMs = 0;
-  let pendingJoinCode = null;
-  let bpmPublishTimer = null;
-  let pendingBpm = null;
-  let avatarUrl = null;
-  let schedPrevWall = null;
-  let schedPrevCtx = null;
 
   const WORKER_SOURCE =
     'let id=null;onmessage=function(e){if(e.data==="start"){if(id===null){id=setInterval(function(){postMessage("tick")},' +
@@ -308,23 +243,9 @@
     // В фоне rAF не работает: чистим устаревшие визуальные события, чтобы очередь не росла.
     // Запас 0.1 с, чтобы не отобрать событие у кадра rAF, который вот-вот его отрендерит.
     while (visualQueue.length && visualQueue[0].time < now - 0.1) visualQueue.shift();
-    if (sess) {
-      // Фоновая вкладка/окно может заморозить audio-часы: якорь server→ctx уплывает.
-      const wall = serverNowMs();
-      const ctxMs = now * 1000;
-      const drift = schedPrevWall === null ? 0 : (wall - schedPrevWall) - (ctxMs - schedPrevCtx);
-      schedPrevWall = wall;
-      schedPrevCtx = ctxMs;
-      if (Math.abs(drift) > 250) reanchor();
-      if (pendingGrid && serverNowMs() >= pendingGrid.at - 30) applyPendingGrid();
-    }
     const horizon = now + (document.hidden && !worker ? LOOKAHEAD_HIDDEN_S : LOOKAHEAD_S);
     while (nextNoteTime < horizon) {
-      nextNoteTime -= stepOffset() / 1000;
       scheduleClick(nextBeat, nextNoteTime);
-      if (sess) {
-        sess.lastHitLattice = Date.now() + (nextNoteTime - now) * 1000 + outputLatencyS() * 1000 + appliedOffset - trimMs;
-      }
       nextNoteTime += 60 / bpm;
       nextBeat = (nextBeat + 1) % beatsPerMeasure;
     }
@@ -380,16 +301,6 @@
   }
 
   async function start() {
-    if (sess) {
-      if (sess.isHost) {
-        publishState({ running: true, startAtServerMs: serverNowMs() + LEAD_IN_MS });
-      }
-      return;
-    }
-    await localStart();
-  }
-
-  async function localStart() {
     ensureAudio();
     try { await ctx.resume(); } catch (err) { /* контекст может быть недоступен */ }
     if (running) return;
@@ -405,14 +316,9 @@
   }
 
   function stop() {
-    if (sess) {
-      if (sess.isHost) publishState({ running: false });
-      return;
-    }
-    localStop();
-  }
-
-  function cancelPending() {
+    running = false;
+    timerOnStop();
+    stopTimer();
     if (ctx) {
       const now = ctx.currentTime;
       for (const { sources, gain } of activeClicks) {
@@ -427,15 +333,6 @@
     }
     activeClicks.length = 0;
     visualQueue.length = 0;
-  }
-
-  function localStop() {
-    running = false;
-    schedPrevWall = null;
-    schedPrevCtx = null;
-    timerOnStop();
-    stopTimer();
-    cancelPending();
     for (const d of dots) d.classList.remove('active');
     pulseRing.classList.remove('pulse', 'pulse-accent');
     updateTransport();
@@ -464,7 +361,6 @@
       dots[i].classList.toggle('accent', accents[i]);
       dots[i].setAttribute('aria-pressed', String(accents[i]));
       dots[i].setAttribute('aria-label', 'Доля ' + (i + 1) + (accents[i] ? ', акцент' : ''));
-      dots[i].disabled = guestLocked();
     }
   }
 
@@ -482,41 +378,22 @@
     syncDots();
   }
 
-  function accentsForPreset(preset) {
-    return accents.map((_, i) => preset === 'all' || (preset === 'first' && i === 0));
-  }
-
   function toggleAccent(i) {
-    const next = accents.slice();
-    next[i] = !next[i];
-    if (sess && sess.isHost) {
-      publishState({ accents: next });
-      return;
-    }
-    accents = next;
+    accents[i] = !accents[i];
     accentPreset.value = 'custom';
     syncDots();
   }
 
   function applyAccentPreset(preset) {
-    if (preset === 'custom') return;
-    const next = accentsForPreset(preset);
-    if (sess && sess.isHost) {
-      publishState({ accents: next });
-      return;
+    if (preset !== 'custom') {
+      accents = accents.map((_, i) => preset === 'all' || (preset === 'first' && i === 0));
     }
-    accents = next;
     syncDots();
   }
 
   function applyGrouping(key) {
     const idxs = GROUPINGS[key];
-    const next = accents.map((_, i) => idxs.includes(i));
-    if (sess && sess.isHost) {
-      publishState({ accents: next });
-      return;
-    }
-    accents = next;
+    accents = accents.map((_, i) => idxs.includes(i));
     accentPreset.value = 'custom';
     syncDots();
   }
@@ -534,7 +411,7 @@
       let sum = 0;
       for (let i = 1; i < taps.length; i++) sum += taps[i] - taps[i - 1];
       const avg = sum / (taps.length - 1);
-      if (avg > 0) rhythmBpm(Math.round(60000 / avg), true);
+      if (avg > 0) manualBpm(Math.round(60000 / avg), true);
     }
     tapBtn.classList.remove('flash');
     void tapBtn.offsetWidth;
@@ -708,15 +585,6 @@
   }
 
   function resetSettings() {
-    setVolume(VOL_DEFAULT);
-    voice = 'click';
-    updateVoiceUI();
-    persistSound();
-    if (sess) {
-      setTrim(0);
-      showToast('Личные настройки сброшены', null);
-      return;
-    }
     manualBpm(120, true);
     meterSelect.value = '4';
     beatsPerMeasure = 4;
@@ -725,6 +593,9 @@
     accentPreset.value = 'first';
     buildBeats();
     updateGroupings();
+    setVolume(VOL_DEFAULT);
+    voice = 'click';
+    updateVoiceUI();
     autoEnabled = false;
     autoMinutes = 2;
     autoStep = 5;
@@ -737,6 +608,7 @@
     resetAutoCountdown();
     persistAuto();
     renderAuto();
+    persistSound();
     showToast('Настройки сброшены', null);
   }
 
@@ -775,26 +647,8 @@
     if (bpm !== prev) onManualBpmChange();
   }
 
-  function rhythmBpm(value, writeField) {
-    if (sess && sess.isHost) {
-      const v = Math.min(BPM_MAX, Math.max(BPM_MIN, Math.round(value)));
-      slider.value = String(v);
-      pendingBpm = v;
-      if (bpmPublishTimer === null) {
-        bpmPublishTimer = setTimeout(() => {
-          bpmPublishTimer = null;
-          const val = pendingBpm;
-          pendingBpm = null;
-          if (val !== null) publishState({ bpm: val, startAtServerMs: serverNowMs() + LEAD_IN_MS });
-        }, BPM_PUBLISH_MS);
-      }
-      return;
-    }
-    manualBpm(value, writeField);
-  }
-
   function autoTick() {
-    if (guestLocked() || !autoEnabled || autoCapReached || !running) return;
+    if (!autoEnabled || autoCapReached || !running) return;
     if (bpm >= autoCap) {
       autoCapReached = true;
       autoElapsedMs = 0;
@@ -808,8 +662,7 @@
   function autoFire() {
     const target = Math.min(autoCap, bpm + autoStep);
     const gained = target - bpm;
-    if (sess && sess.isHost) publishState({ bpm: target, startAtServerMs: serverNowMs() + LEAD_IN_MS });
-    else applyBpm(target, true);
+    applyBpm(target, true);
     autoElapsedMs = 0;
     if (target >= autoCap) {
       autoCapReached = true;
@@ -829,11 +682,10 @@
     const elapsed = autoElapsed();
     const remain = Math.max(0, intervalMs - elapsed);
     const target = Math.min(autoCap, bpm + autoStep);
-    const autoLocked = !autoEnabled || guestLocked();
-    autoFieldsEl.classList.toggle('disabled', autoLocked);
-    autoNField.disabled = autoLocked;
-    autoMField.disabled = autoLocked;
-    autoCapField.disabled = autoLocked;
+    autoFieldsEl.classList.toggle('disabled', !autoEnabled);
+    autoNField.disabled = !autoEnabled;
+    autoMField.disabled = !autoEnabled;
+    autoCapField.disabled = !autoEnabled;
     autoBadgeEl.hidden = !(autoEnabled && autoCapReached);
     autoBadgeEl.textContent = 'Потолок ' + autoCap + ' достигнут';
     if (!autoEnabled) {
@@ -849,660 +701,33 @@
     autoProgressEl.style.width = pct + '%';
   }
 
-  function guestLocked() {
-    return Boolean(sess && !sess.isHost);
-  }
-
-  function serverNowMs() {
-    return Date.now() + appliedOffset;
-  }
-
-  function outputLatencyS() {
-    if (!ctx) return 0;
-    const v = ctx.outputLatency || ctx.baseLatency || 0;
-    return Number.isFinite(v) ? v : 0;
-  }
-
-  function stepOffset() {
-    if (useInfoOffset) return 0;
-    const d = clockOffset - appliedOffset;
-    const step = Math.max(-OFFSET_STEP_MS, Math.min(OFFSET_STEP_MS, d));
-    appliedOffset += step;
-    return step;
-  }
-
-  function renderQuality() {
-    if (!sess) {
-      sessQualityEl.textContent = '';
-      sessQualityEl.className = '';
-      return;
-    }
-    if (calibrating && !clockRtt) {
-      sessQualityEl.textContent = 'калибровка…';
-      sessQualityEl.className = 'q-warn';
-      return;
-    }
-    if (useInfoOffset && !clockRtt) {
-      sessQualityEl.textContent = 'калибровка недоступна';
-      sessQualityEl.className = 'q-bad';
-      return;
-    }
-    const err = Math.round(clockRtt / 2 + Math.abs(clockOffset - appliedOffset));
-    sessQualityEl.textContent = 'RTT ' + Math.round(clockRtt) + ' мс · ±' + err + ' мс';
-    sessQualityEl.className = err < 25 ? 'q-good' : err < 60 ? 'q-warn' : 'q-bad';
-  }
-
-  async function runCalibration() {
-    if (!sess || !fb || !authUser || calibrating) return;
-    calibrating = true;
-    lastCalAt = Date.now();
-    const api = fb.api;
-    const clockRef = api.ref(fb.db, 'sessions/' + sess.code + '/clock/' + authUser.uid);
-    const samples = [];
-    try {
-      for (let i = 0; i < CAL_SAMPLES; i++) {
-        const send = Date.now();
-        await api.set(clockRef, { clientSendMs: send, serverMs: api.serverTimestamp() });
-        const snap = await api.get(clockRef);
-        const receive = Date.now();
-        const v = snap.val();
-        if (v && typeof v.serverMs === 'number') {
-          samples.push({ rtt: receive - send, offset: v.serverMs - (send + receive) / 2 });
-        }
-        await new Promise((r) => setTimeout(r, CAL_GAP_MS));
-      }
-    } catch (err) {
-      calibrating = false;
-      useInfoOffset = true;
-      renderQuality();
-      return;
-    }
-    calibrating = false;
-    if (!sess) return;
-    if (samples.length >= 4) {
-      samples.sort((a, b) => a.rtt - b.rtt);
-      const best = samples.slice(0, Math.ceil(samples.length / 2));
-      clockRtt = median(best.map((s) => s.rtt));
-      clockOffset = median(best.map((s) => s.offset));
-      useInfoOffset = false;
-      if (!running) appliedOffset = clockOffset;
-      lsSet(LS_CLOCK, JSON.stringify({ offset: clockOffset, rtt: clockRtt, at: Date.now() }));
-    }
-    renderQuality();
-  }
-
-  function loadClock() {
-    try {
-      const raw = JSON.parse(localStorage.getItem(LS_CLOCK) || 'null');
-      if (raw && Number.isFinite(raw.offset) && Number.isFinite(raw.rtt) && Date.now() - raw.at < CLOCK_FRESH_MS) {
-        clockOffset = raw.offset;
-        clockRtt = raw.rtt;
-        useInfoOffset = false;
-        appliedOffset = clockOffset;
-      }
-    } catch (err) { /* повреждённое хранилище */ }
-  }
-
-  function maybeCalibrate() {
-    if (sess && !calibrating && Date.now() - lastCalAt > 5000) runCalibration();
-  }
-
-  function warnBluetooth() {
-    if (!btWarned && outputLatencyS() > 0.08) {
-      btWarned = true;
-      showToast('Bluetooth-наушники дают задержку — для унисона лучше провод или динамики', null);
-    }
-  }
-
-  function attachPresence() {
-    if (!sess || !fb || !authUser) return;
-    const api = fb.api;
-    const meRef = api.ref(fb.db, 'sessions/' + sess.code + '/participants/' + authUser.uid);
-    api.set(meRef, { name: authUser.displayName || 'Гость', joinedAt: Date.now() }).catch(() => { /* сеть могла упасть */ });
-    api.onDisconnect(meRef).cancel();
-    api.onDisconnect(meRef).remove();
-  }
-
-  function onConnected() {
-    if (!sess) return;
-    attachPresence();
-    runCalibration();
-    if (running) reanchor();
-  }
-
-  function saveSession() {
-    if (sess) lsSet(LS_ROOM, JSON.stringify({ code: sess.code, role: sess.isHost ? 'host' : 'guest' }));
-  }
-
-  function loadSavedSession() {
-    try {
-      const raw = JSON.parse(localStorage.getItem(LS_ROOM) || 'null');
-      if (raw && typeof raw.code === 'string' && raw.code.length === CODE_LEN) return raw;
-    } catch (err) { /* повреждённое хранилище */ }
-    return null;
-  }
-
-  function median(xs) {
-    const s = xs.slice().sort((a, b) => a - b);
-    const m = s.length >> 1;
-    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-  }
-
-  function asArray(v) {
-    if (Array.isArray(v)) return v.slice();
-    if (v && typeof v === 'object') return Object.keys(v).sort((a, b) => a - b).map((k) => Boolean(v[k]));
-    return [];
-  }
-
-  function loadTrim() {
-    trimMs = Math.round(clampNum(lsGet(LS_TRIM), -TRIM_MAX, TRIM_MAX, 0));
-  }
-
-  function renderTrim() {
-    trimSlider.value = String(trimMs);
-    trimValueEl.textContent = trimMs + ' мс';
-    trimSlider.disabled = !sess;
-  }
-
-  function setTrim(v) {
-    trimMs = Math.round(clampNum(v, -TRIM_MAX, TRIM_MAX, 0));
-    lsSet(LS_TRIM, trimMs);
-    renderTrim();
-    if (sess && running) reanchor();
-  }
-
-  function renderNet() {
-    const cls = sess && netState === 'online' ? 'online' : netState === 'connecting' ? 'connecting' : 'local';
-    const text = cls === 'online' ? 'в унисоне' : cls === 'connecting' ? 'подключение' : 'локально';
-    netChip.className = 'net-chip ' + cls;
-    netChip.textContent = text;
-    sessStatusEl.className = 'sess-status ' + cls;
-    sessStatusEl.textContent = text;
-  }
-
-  function matchPreset(acc) {
-    if (acc.length && acc.every(Boolean)) return 'all';
-    if (acc.every((a) => !a)) return 'none';
-    if (acc[0] && acc.slice(1).every((a) => !a)) return 'first';
-    return 'custom';
-  }
-
-  function updateSessionControls() {
-    const locked = guestLocked();
-    slider.disabled = locked;
-    numberField.disabled = locked;
-    meterSelect.disabled = locked;
-    accentPreset.disabled = locked;
-    startBtn.disabled = locked;
-    tapBtn.disabled = locked;
-    autoToggleEl.disabled = locked;
-    for (const key of Object.keys(groupBtns)) groupBtns[key].disabled = locked;
-    for (const d of dots) d.disabled = locked;
-    renderAuto();
-  }
-
-  function renderSession() {
-    renderNet();
-    const signedIn = Boolean(authUser);
-    googleBtn.hidden = signedIn || netState !== 'online';
-    sessUserEl.hidden = !signedIn;
-    if (signedIn) sessNameEl.textContent = authUser.displayName || 'Гость';
-    sessLobbyEl.hidden = !signedIn || Boolean(sess) || netState !== 'online';
-    sessActiveEl.hidden = !sess;
-    sessNoteEl.textContent = netState !== 'online'
-      ? 'Локальный режим: сеть или конфиг Firebase недоступны.'
-      : sess
-        ? (sess.isHost ? 'Вы ведущий: ритм общий для всех участников.' : 'Ритм ведёт хост; личные настройки остаются локальными.')
-        : signedIn ? 'Создайте сессию или войдите по коду.' : 'Без входа всё работает локально.';
-    if (sess) {
-      sessCodeEl.textContent = sess.code;
-      const uids = Object.keys(sess.participants || {});
-      sessCountEl.textContent = 'участников: ' + uids.length;
-      hostBadgeEl.hidden = sess.isHost;
-      if (!sess.isHost) {
-        const host = (sess.participants || {})[sess.hostUid];
-        hostBadgeEl.textContent = 'ведущий: ' + (host ? host.name : '…');
-      }
-      sessParticipantsEl.textContent = '';
-      for (const uid of uids) {
-        const chip = document.createElement('span');
-        chip.className = 'sess-participant' + (uid === sess.hostUid ? ' host' : '');
-        chip.textContent = sess.participants[uid].name + (uid === sess.hostUid ? ' · ведущий' : '');
-        sessParticipantsEl.appendChild(chip);
-      }
-    } else {
-      sessCountEl.textContent = 'участников: 0';
-      hostBadgeEl.hidden = true;
-      sessParticipantsEl.textContent = '';
-    }
-    sessOffsetEl.textContent = 'offset: ' + Math.round(appliedOffset) + ' мс';
-    renderQuality();
-    renderTrim();
-    updateSessionControls();
-  }
-
-  function publishState(patch) {
-    if (!sess || !sess.isHost || !fb) return;
-    sess.epochLocal += 1;
-    const next = Object.assign({}, sess.state, patch, { epoch: sess.epochLocal });
-    sess.state = next;
-    applyMirror(next);
-    fb.api.update(fb.api.ref(fb.db, 'sessions/' + sess.code + '/state'), next).catch(() => {
-      showToast('Не удалось отправить состояние сессии', null);
-    });
-  }
-
-  function applyState(st) {
-    if (!sess || !st || typeof st.epoch !== 'number' || st.epoch <= sess.state.epoch) return;
-    sess.state = st;
-    applyMirror(st);
-  }
-
-  function applyGridVars(st, acc) {
-    const prevBpm = bpm;
-    applyBpm(st.bpm, true);
-    meterSelect.value = String(st.sig);
-    if (st.sig !== beatsPerMeasure) {
-      beatsPerMeasure = st.sig;
-      accents = acc;
-      buildBeats();
-      updateGroupings();
-    } else {
-      accents = acc;
-      syncDots();
-    }
-    accentPreset.value = matchPreset(accents);
-    if (st.bpm !== prevBpm) onManualBpmChange();
-  }
-
-  function applyMirror(st) {
-    const acc = asArray(st.accents);
-    const gridChanged = st.bpm !== bpm || st.sig !== beatsPerMeasure || st.startAtServerMs !== sess.anchorStart;
-    if (st.running) {
-      if (!running) {
-        applyGridVars(st, acc);
-        sess.anchorStart = st.startAtServerMs;
-        ensureAudio();
-        running = true;
-        timerOnPlay();
-        startTimer();
-        requestAnimationFrame(visualLoop);
-        updateTransport();
-        reanchor();
-        warnBluetooth();
-      } else if (gridChanged) {
-        // Новая сетка вступает в силу по абсолютному server-таймлайну (lead-in),
-        // а не по моменту получения сообщения — все устройства переключаются синхронно.
-        pendingGrid = { at: st.startAtServerMs, st, acc };
-      } else {
-        accents = acc;
-        syncDots();
-        accentPreset.value = matchPreset(accents);
-      }
-    } else {
-      pendingGrid = null;
-      applyGridVars(st, acc);
-      sess.anchorStart = st.startAtServerMs;
-      if (running) localStop();
-    }
-    renderSession();
-  }
-
-  function applyPendingGrid() {
-    const p = pendingGrid;
-    pendingGrid = null;
-    applyGridVars(p.st, p.acc);
-    sess.anchorStart = p.st.startAtServerMs;
-    reanchor();
-    renderSession();
-  }
-
-  function reanchor() {
-    if (!sess || !ctx || !running) return;
-    cancelPending();
-    const period = 60000 / bpm;
-    const nowS = serverNowMs() - trimMs;
-    const start = sess.anchorStart;
-    // Без флама: первый удар новой сетки не раньше чем через 120 мс после последнего
-    // сыгранного (в координатах решётки, offset сокращается — одинаково на всех устройствах).
-    let k = Math.max(0, Math.ceil((nowS - start) / period));
-    if (sess.lastHitLattice !== null) {
-      k = Math.max(k, Math.ceil((sess.lastHitLattice + 120 - start) / period));
-    }
-    nextNoteTime = ctx.currentTime + (start + k * period - nowS) / 1000 - outputLatencyS();
-    nextBeat = ((k % beatsPerMeasure) + beatsPerMeasure) % beatsPerMeasure;
-    scheduler();
-  }
-
-  function genCode() {
-    const a = new Uint32Array(CODE_LEN);
-    if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(a);
-    else for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 4294967296);
-    let s = '';
-    for (let i = 0; i < CODE_LEN; i++) s += CODE_ALPHABET[a[i] % CODE_ALPHABET.length];
-    return s;
-  }
-
-  function sessionLink() {
-    if (!sess) return '';
-    if (location.protocol === 'file:') return sess.code;
-    return location.origin + location.pathname + '?session=' + sess.code;
-  }
-
-  function copyText(text, okMsg) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(
-        () => showToast(okMsg, null),
-        () => showToast('Не удалось скопировать', null)
-      );
-    } else {
-      showToast('Не удалось скопировать', null);
-    }
-  }
-
-  function loadAvatar(user) {
-    if (avatarUrl) {
-      URL.revokeObjectURL(avatarUrl);
-      avatarUrl = null;
-    }
-    sessAvatarEl.hidden = true;
-    sessAvatarEl.removeAttribute('src');
-    if (!user || !user.photoURL) return;
-    fetch(user.photoURL)
-      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error('avatar'))))
-      .then((b) => {
-        avatarUrl = URL.createObjectURL(b);
-        sessAvatarEl.src = avatarUrl;
-        sessAvatarEl.hidden = false;
-      })
-      .catch(() => { /* аватар необязателен */ });
-  }
-
-  async function enterSession(code, isHost, silent) {
-    const api = fb.api;
-    const root = api.ref(fb.db, 'sessions/' + code);
-    const snap = await api.get(root);
-    const val = snap.val();
-    if (!val || !val.hostUid) {
-      if (!silent) showToast('Сессия не найдена', null);
-      return false;
-    }
-    leaveSession(true);
-    sess = {
-      code,
-      isHost,
-      hostUid: val.hostUid,
-      state: { epoch: 0, running: false, bpm, sig: beatsPerMeasure, accents: accents.slice(), startAtServerMs: 0 },
-      epochLocal: val.state ? val.state.epoch : 0,
-      anchorStart: null,
-      lastHitLattice: null,
-      participants: {},
-      hostPresent: true,
-      unsubs: [],
-    };
-    hostGoneAt = null;
-    pausedByHost = false;
-    pendingGrid = null;
-    saveSession();
-    attachPresence();
-    sess.unsubs.push(api.onValue(api.child(root, 'state'), (s) => applyState(s.val())));
-    sess.unsubs.push(api.onValue(api.child(root, 'participants'), (s) => {
-      if (!sess) return;
-      sess.participants = s.val() || {};
-      const present = Boolean(sess.participants[sess.hostUid]);
-      if (present) {
-        hostGoneAt = null;
-        if (pausedByHost && sess.state.running) {
-          pausedByHost = false;
-          applyMirror(sess.state);
-          showToast('Ведущий вернулся — продолжаем', null);
-        }
-      } else if (!sess.isHost) {
-        hostGoneAt = hostGoneAt || Date.now();
-      }
-      sess.hostPresent = present;
-      renderSession();
-    }));
-    loadClock();
-    calTimer = setInterval(maybeCalibrate, CAL_EVERY_MS);
-    runCalibration();
-    renderSession();
-    applyState(val.state);
-    warnBluetooth();
-    return true;
-  }
-
-  function leaveSession(silent) {
-    if (!sess) return;
-    const api = fb.api;
-    const root = api.ref(fb.db, 'sessions/' + sess.code);
-    const uid = authUser ? authUser.uid : null;
-    const epoch = sess.state.epoch;
-    const wasHost = sess.isHost;
-    for (const un of sess.unsubs) un();
-    sess = null;
-    clearInterval(calTimer);
-    calTimer = null;
-    hostGoneAt = null;
-    pausedByHost = false;
-    pendingGrid = null;
-    if (!silent) localStorage.removeItem(LS_ROOM);
-    if (uid) {
-      const meRef = api.child(root, 'participants/' + uid);
-      api.onDisconnect(meRef).cancel();
-      api.remove(meRef).catch(() => { /* сеть могла упасть */ });
-    }
-    if (wasHost) {
-      api.onDisconnect(api.child(root, 'state')).cancel();
-      api.update(api.child(root, 'state'), { running: false, epoch: epoch + 1 }).catch(() => { /* сеть могла упасть */ });
-    }
-    if (running) localStop();
-    renderSession();
-    if (!silent) showToast('Вы вышли из сессии', null);
-  }
-
-  async function createSession() {
-    if (!fb || !authUser || sess) return;
-    const api = fb.api;
-    let code = '';
-    try {
-      for (let attempt = 0; attempt < 5; attempt++) {
-        const candidate = genCode();
-        const snap = await api.get(api.ref(fb.db, 'sessions/' + candidate));
-        if (!snap.exists()) {
-          code = candidate;
-          break;
-        }
-      }
-    } catch (err) {
-      showToast('Сессия не создана: ' + (err && err.code ? err.code : 'сеть'), null);
-      return;
-    }
-    if (!code) {
-      showToast('Не удалось подобрать код, попробуйте ещё раз', null);
-      return;
-    }
-    ensureAudio();
-    const uid = authUser.uid;
-    try {
-      await api.set(api.ref(fb.db, 'sessions/' + code), {
-        hostUid: uid,
-        state: { running: false, bpm, sig: beatsPerMeasure, accents: accents.slice(), startAtServerMs: 0, epoch: 1 },
-        participants: { [uid]: { name: authUser.displayName || 'Гость', joinedAt: Date.now() } },
-      });
-      await enterSession(code, true);
-    } catch (err) {
-      showToast('Сессия не создана: ' + (err && err.code ? err.code : 'сеть'), null);
-      return;
-    }
-    showToast('Сессия ' + code + ' создана', null);
-  }
-
-  async function joinSession(codeRaw) {
-    if (!fb || !authUser || sess) return;
-    const code = String(codeRaw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, CODE_LEN);
-    if (code.length !== CODE_LEN) {
-      showToast('Код сессии — 6 символов', null);
-      return;
-    }
-    ensureAudio();
-    let ok = false;
-    try {
-      ok = await enterSession(code, false);
-    } catch (err) {
-      showToast('Не удалось войти: ' + (err && err.code ? err.code : 'сеть'), null);
-      return;
-    }
-    if (ok) {
-      joinCodeField.value = '';
-      showToast('Вы в сессии ' + code, null);
-    }
-  }
-
-  async function initFirebase() {
-    const cfg = window.FIREBASE_CONFIG;
-    if (!cfg || !cfg.apiKey || !cfg.databaseURL || location.protocol === 'file:') {
-      netState = 'local';
-      renderSession();
-      return;
-    }
-    netState = 'connecting';
-    renderSession();
-    try {
-      const [appMod, authMod, dbMod] = await Promise.all([
-        import(SDK_BASE + 'firebase-app.js'),
-        import(SDK_BASE + 'firebase-auth.js'),
-        import(SDK_BASE + 'firebase-database.js'),
-      ]);
-      const app = appMod.initializeApp(cfg);
-      const auth = authMod.getAuth(app);
-      const db = dbMod.getDatabase(app);
-      fb = {
-        auth,
-        db,
-        api: {
-          ref: dbMod.ref,
-          child: dbMod.child,
-          get: dbMod.get,
-          set: dbMod.set,
-          update: dbMod.update,
-          remove: dbMod.remove,
-          onValue: dbMod.onValue,
-          onDisconnect: dbMod.onDisconnect,
-          serverTimestamp: dbMod.serverTimestamp,
-          GoogleAuthProvider: authMod.GoogleAuthProvider,
-          signInWithPopup: authMod.signInWithPopup,
-          signOut: authMod.signOut,
-        },
-      };
-      netState = 'online';
-      dbMod.onValue(dbMod.ref(db, '.info/serverTimeOffset'), (s) => {
-        const v = Number(s.val());
-        if (Number.isFinite(v)) {
-          offsetSamples.push(v);
-          if (offsetSamples.length > 7) offsetSamples.shift();
-          offsetMs = median(offsetSamples);
-          // Грубый offset — только bootstrap до первой своей калибровки.
-          if (useInfoOffset) {
-            appliedOffset = offsetMs;
-            sessOffsetEl.textContent = 'offset: ' + Math.round(appliedOffset) + ' мс';
-          }
-        }
-      });
-      dbMod.onValue(dbMod.ref(db, '.info/connected'), (s) => {
-        if (s.val() === true) onConnected();
-      });
-      authMod.onAuthStateChanged(auth, (user) => {
-        authUser = user;
-        if (!user && sess) leaveSession(true);
-        loadAvatar(user);
-        renderSession();
-        if (user && pendingJoinCode) {
-          const c = pendingJoinCode;
-          pendingJoinCode = null;
-          joinSession(c);
-          return;
-        }
-        if (user && !sess) {
-          const saved = loadSavedSession();
-          if (saved) {
-            enterSession(saved.code, saved.role === 'host', true)
-              .then((ok) => {
-                if (!ok) localStorage.removeItem(LS_ROOM);
-              })
-              .catch(() => {
-                localStorage.removeItem(LS_ROOM);
-              });
-          }
-        }
-      });
-      renderSession();
-    } catch (err) {
-      fb = null;
-      netState = 'local';
-      renderSession();
-    }
-  }
-
   startBtn.addEventListener('click', toggle);
   tapBtn.addEventListener('click', tapTempo);
   muteBtn.addEventListener('click', toggleMute);
   volSlider.addEventListener('input', () => setVolume(Number(volSlider.value)));
   resetSettingsBtn.addEventListener('click', resetSettings);
 
-  googleBtn.addEventListener('click', async () => {
-    if (!fb) return;
-    try {
-      await fb.api.signInWithPopup(fb.auth, new fb.api.GoogleAuthProvider());
-    } catch (err) {
-      showToast('Вход не выполнен: ' + (err && err.code ? err.code : 'ошибка'), null);
-    }
-  });
-  signOutBtn.addEventListener('click', () => {
-    leaveSession(false);
-    if (fb) fb.api.signOut(fb.auth).catch(() => { /* уже вышли */ });
-  });
-  createSessionBtn.addEventListener('click', createSession);
-  joinSessionBtn.addEventListener('click', () => joinSession(joinCodeField.value));
-  joinCodeField.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') joinSession(joinCodeField.value);
-  });
-  leaveSessionBtn.addEventListener('click', () => leaveSession(false));
-  copyCodeBtn.addEventListener('click', () => {
-    if (sess) copyText(sess.code, 'Код скопирован');
-  });
-  copyLinkBtn.addEventListener('click', () => {
-    if (sess) copyText(sessionLink(), 'Ссылка скопирована');
-  });
-  trimSlider.addEventListener('input', () => setTrim(Number(trimSlider.value)));
-
-  slider.addEventListener('input', () => rhythmBpm(Number(slider.value), true));
+  slider.addEventListener('input', () => manualBpm(Number(slider.value), true));
 
   numberField.addEventListener('input', () => {
     const v = parseInt(numberField.value, 10);
-    if (Number.isFinite(v) && v >= BPM_MIN && v <= BPM_MAX) rhythmBpm(v, false);
+    if (Number.isFinite(v) && v >= BPM_MIN && v <= BPM_MAX) manualBpm(v, false);
   });
   numberField.addEventListener('change', () => {
     const v = parseInt(numberField.value, 10);
-    rhythmBpm(Number.isFinite(v) ? v : bpm, true);
+    manualBpm(Number.isFinite(v) ? v : bpm, true);
   });
 
   meterSelect.addEventListener('change', () => {
-    const sig = Number(meterSelect.value);
-    let acc = Array.from({ length: sig }, (_, i) => Boolean(accents[i]));
-    if (sig === 7 && accentPreset.value === 'first') acc = SEVEN_DEFAULT.slice();
-    else if (accentPreset.value !== 'custom') {
-      const preset = accentPreset.value;
-      acc = acc.map((_, i) => preset === 'all' || (preset === 'first' && i === 0));
-    }
-    if (sess && sess.isHost) {
-      publishState({ sig, accents: acc, startAtServerMs: serverNowMs() + LEAD_IN_MS });
-      return;
-    }
-    beatsPerMeasure = sig;
+    beatsPerMeasure = Number(meterSelect.value);
     nextBeat = 0;
-    accents = acc;
-    if (sig === 7 && accentPreset.value === 'first') accentPreset.value = 'custom';
+    accents = Array.from({ length: beatsPerMeasure }, (_, i) => Boolean(accents[i]));
+    if (beatsPerMeasure === 7 && accentPreset.value === 'first') {
+      accents = SEVEN_DEFAULT.slice();
+      accentPreset.value = 'custom';
+    } else {
+      applyAccentPreset(accentPreset.value);
+    }
     buildBeats();
     updateGroupings();
   });
@@ -1580,13 +805,12 @@
 
   window.addEventListener('pagehide', persistPractice);
   window.addEventListener('beforeunload', persistPractice);
-  window.addEventListener('online', maybeCalibrate);
 
   document.addEventListener('keydown', (e) => {
     const t = e.target;
     if (e.code === 'Space') {
-      if (e.repeat || guestLocked()) return;
-      if (t && (t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && (t.type === 'checkbox' || t.type === 'text')))) return;
+      if (e.repeat) return;
+      if (t && (t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && t.type === 'checkbox'))) return;
       e.preventDefault();
       toggle();
       return;
@@ -1602,10 +826,7 @@
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) return;
-    maybeCalibrate();
-    if (sess && running) reanchor();
-    else if (running) scheduler();
+    if (!document.hidden && running) scheduler();
   });
 
   buildBeats();
@@ -1621,24 +842,10 @@
   autoNField.value = String(autoMinutes);
   autoMField.value = String(autoStep);
   autoCapField.value = String(autoCap);
-  loadTrim();
-  const urlCode = new URLSearchParams(location.search).get('session');
-  if (urlCode) {
-    joinCodeField.value = urlCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, CODE_LEN);
-    pendingJoinCode = joinCodeField.value || null;
-  }
-  renderSession();
-  initFirebase();
   renderPractice();
   renderAuto();
   setInterval(() => {
     renderPractice();
     renderAuto();
-    if (sess && !sess.isHost && hostGoneAt && running && Date.now() - hostGoneAt > HOST_GRACE_MS) {
-      pausedByHost = true;
-      localStop();
-      showToast('Ведущий отключился — сессия на паузе', null);
-    }
-    leadInEl.hidden = !(sess && running && serverNowMs() < sess.state.startAtServerMs);
   }, UI_EVERY_MS);
 })();
