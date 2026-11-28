@@ -47,11 +47,19 @@
   const LS_AUTO = 'metronome.auto';
   const LS_SOUND = 'metronome.sound';
   const LS_TRIM = 'metronome.trim';
+  const LS_ROOM = 'metronome.session';
   const VOL_DEFAULT = 80;
   const CODE_LEN = 6;
   const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   const SDK_BASE = 'https://www.gstatic.com/firebasejs/10.12.2/';
   const BPM_PUBLISH_MS = 80;
+  const LEAD_IN_MS = 400;
+  const CAL_SAMPLES = 16;
+  const CAL_GAP_MS = 180;
+  const CAL_EVERY_MS = 30000;
+  const HOST_GRACE_MS = 5000;
+  const TRIM_MAX = 50;
+  const OFFSET_STEP_MS = 5;
   const SAVE_EVERY_MS = 5000;
   const UI_EVERY_MS = 500;
   const TOAST_MS = 5000;
@@ -120,6 +128,8 @@
   const sessParticipantsEl = document.getElementById('sessParticipants');
   const trimSlider = document.getElementById('trimSlider');
   const trimValueEl = document.getElementById('trimValue');
+  const sessQualityEl = document.getElementById('sessQuality');
+  const leadInEl = document.getElementById('leadIn');
 
   let bpm = 120;
   let beatsPerMeasure = 4;
@@ -164,6 +174,17 @@
   let sess = null;
   let offsetSamples = [];
   let offsetMs = 0;
+  let clockOffset = 0;
+  let appliedOffset = 0;
+  let clockRtt = 0;
+  let useInfoOffset = true;
+  let calibrating = false;
+  let lastCalAt = 0;
+  let calTimer = null;
+  let hostGoneAt = null;
+  let pausedByHost = false;
+  let btWarned = false;
+  let pendingGrid = null;
   let trimMs = 0;
   let pendingJoinCode = null;
   let bpmPublishTimer = null;
@@ -293,9 +314,11 @@
       schedPrevWall = wall;
       schedPrevCtx = ctxMs;
       if (Math.abs(drift) > 250) reanchor();
+      if (pendingGrid && serverNowMs() >= pendingGrid.at - 30) applyPendingGrid();
     }
     const horizon = now + (document.hidden && !worker ? LOOKAHEAD_HIDDEN_S : LOOKAHEAD_S);
     while (nextNoteTime < horizon) {
+      nextNoteTime -= stepOffset() / 1000;
       scheduleClick(nextBeat, nextNoteTime);
       nextNoteTime += 60 / bpm;
       nextBeat = (nextBeat + 1) % beatsPerMeasure;
@@ -354,7 +377,7 @@
   async function start() {
     if (sess) {
       if (sess.isHost) {
-        publishState({ running: true, startAtServerMs: serverNowMs() - 60000 / bpm + 60 });
+        publishState({ running: true, startAtServerMs: serverNowMs() + LEAD_IN_MS });
       }
       return;
     }
@@ -757,7 +780,7 @@
           bpmPublishTimer = null;
           const val = pendingBpm;
           pendingBpm = null;
-          if (val !== null) publishState({ bpm: val });
+          if (val !== null) publishState({ bpm: val, startAtServerMs: serverNowMs() + LEAD_IN_MS });
         }, BPM_PUBLISH_MS);
       }
       return;
@@ -780,7 +803,7 @@
   function autoFire() {
     const target = Math.min(autoCap, bpm + autoStep);
     const gained = target - bpm;
-    if (sess && sess.isHost) publishState({ bpm: target });
+    if (sess && sess.isHost) publishState({ bpm: target, startAtServerMs: serverNowMs() + LEAD_IN_MS });
     else applyBpm(target, true);
     autoElapsedMs = 0;
     if (target >= autoCap) {
@@ -826,7 +849,114 @@
   }
 
   function serverNowMs() {
-    return Date.now() + offsetMs;
+    return Date.now() + appliedOffset;
+  }
+
+  function outputLatencyS() {
+    if (!ctx) return 0;
+    const v = ctx.outputLatency || ctx.baseLatency || 0;
+    return Number.isFinite(v) ? v : 0;
+  }
+
+  function stepOffset() {
+    if (useInfoOffset) return 0;
+    const d = clockOffset - appliedOffset;
+    const step = Math.max(-OFFSET_STEP_MS, Math.min(OFFSET_STEP_MS, d));
+    appliedOffset += step;
+    return step;
+  }
+
+  function renderQuality() {
+    if (!sess) {
+      sessQualityEl.textContent = '';
+      sessQualityEl.className = '';
+      return;
+    }
+    if (useInfoOffset && !clockRtt) {
+      sessQualityEl.textContent = 'калибровка недоступна';
+      sessQualityEl.className = 'q-bad';
+      return;
+    }
+    const err = Math.round(clockRtt / 2 + Math.abs(clockOffset - appliedOffset));
+    sessQualityEl.textContent = 'RTT ' + Math.round(clockRtt) + ' мс · ±' + err + ' мс';
+    sessQualityEl.className = err < 25 ? 'q-good' : err < 60 ? 'q-warn' : 'q-bad';
+  }
+
+  async function runCalibration() {
+    if (!sess || !fb || !authUser || calibrating) return;
+    calibrating = true;
+    lastCalAt = Date.now();
+    const api = fb.api;
+    const clockRef = api.ref(fb.db, 'sessions/' + sess.code + '/clock/' + authUser.uid);
+    const samples = [];
+    try {
+      for (let i = 0; i < CAL_SAMPLES; i++) {
+        const send = Date.now();
+        await api.set(clockRef, { clientSendMs: send, serverMs: api.serverTimestamp() });
+        const snap = await api.get(clockRef);
+        const receive = Date.now();
+        const v = snap.val();
+        if (v && typeof v.serverMs === 'number') {
+          samples.push({ rtt: receive - send, offset: v.serverMs - (send + receive) / 2 });
+        }
+        await new Promise((r) => setTimeout(r, CAL_GAP_MS));
+      }
+    } catch (err) {
+      calibrating = false;
+      useInfoOffset = true;
+      renderQuality();
+      return;
+    }
+    calibrating = false;
+    if (!sess) return;
+    if (samples.length >= 4) {
+      samples.sort((a, b) => a.rtt - b.rtt);
+      const best = samples.slice(0, Math.ceil(samples.length / 2));
+      clockRtt = median(best.map((s) => s.rtt));
+      clockOffset = median(best.map((s) => s.offset));
+      useInfoOffset = false;
+      if (!running) appliedOffset = clockOffset;
+    }
+    renderQuality();
+  }
+
+  function maybeCalibrate() {
+    if (sess && !calibrating && Date.now() - lastCalAt > 5000) runCalibration();
+  }
+
+  function warnBluetooth() {
+    if (!btWarned && outputLatencyS() > 0.08) {
+      btWarned = true;
+      showToast('Bluetooth-наушники дают задержку — для унисона лучше провод или динамики', null);
+    }
+  }
+
+  function attachPresence() {
+    if (!sess || !fb || !authUser) return;
+    const api = fb.api;
+    const meRef = api.ref(fb.db, 'sessions/' + sess.code + '/participants/' + authUser.uid);
+    api.set(meRef, { name: authUser.displayName || 'Гость', joinedAt: Date.now() }).catch(() => { /* сеть могла упасть */ });
+    api.onDisconnect(meRef).cancel();
+    api.onDisconnect(meRef).remove();
+  }
+
+  function onConnected() {
+    if (!sess) return;
+    attachPresence();
+    runCalibration();
+    if (running) reanchor();
+  }
+
+  function saveSession() {
+    if (sess) lsSet(LS_ROOM, JSON.stringify({ code: sess.code, role: sess.isHost ? 'host' : 'guest' }));
+  }
+
+  function loadSavedSession() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LS_ROOM) || 'null');
+      if (raw && typeof raw.code === 'string' && raw.code.length === CODE_LEN) return raw;
+    } catch (err) { /* повреждённое хранилище */ }
+    return null;
   }
 
   function median(xs) {
@@ -842,7 +972,7 @@
   }
 
   function loadTrim() {
-    trimMs = Math.round(clampNum(lsGet(LS_TRIM), -100, 100, 0));
+    trimMs = Math.round(clampNum(lsGet(LS_TRIM), -TRIM_MAX, TRIM_MAX, 0));
   }
 
   function renderTrim() {
@@ -852,7 +982,7 @@
   }
 
   function setTrim(v) {
-    trimMs = Math.round(clampNum(v, -100, 100, 0));
+    trimMs = Math.round(clampNum(v, -TRIM_MAX, TRIM_MAX, 0));
     lsSet(LS_TRIM, trimMs);
     renderTrim();
     if (sess && running) reanchor();
@@ -922,7 +1052,8 @@
       hostBadgeEl.hidden = true;
       sessParticipantsEl.textContent = '';
     }
-    sessOffsetEl.textContent = 'offset: ' + Math.round(offsetMs) + ' мс';
+    sessOffsetEl.textContent = 'offset: ' + Math.round(appliedOffset) + ' мс';
+    renderQuality();
     renderTrim();
     updateSessionControls();
   }
@@ -944,15 +1075,11 @@
     applyMirror(st);
   }
 
-  function applyMirror(st) {
+  function applyGridVars(st, acc) {
     const prevBpm = bpm;
-    const prevSig = beatsPerMeasure;
-    const prevRunning = running;
-    const acc = asArray(st.accents);
-    const anchorChanged = st.bpm !== prevBpm || st.sig !== prevSig || st.startAtServerMs !== sess.anchorStart;
     applyBpm(st.bpm, true);
     meterSelect.value = String(st.sig);
-    if (st.sig !== prevSig) {
+    if (st.sig !== beatsPerMeasure) {
       beatsPerMeasure = st.sig;
       accents = acc;
       buildBeats();
@@ -962,9 +1089,16 @@
       syncDots();
     }
     accentPreset.value = matchPreset(accents);
-    sess.anchorStart = st.startAtServerMs;
+    if (st.bpm !== prevBpm) onManualBpmChange();
+  }
+
+  function applyMirror(st) {
+    const acc = asArray(st.accents);
+    const gridChanged = st.bpm !== bpm || st.sig !== beatsPerMeasure || st.startAtServerMs !== sess.anchorStart;
     if (st.running) {
-      if (!prevRunning) {
+      if (!running) {
+        applyGridVars(st, acc);
+        sess.anchorStart = st.startAtServerMs;
         ensureAudio();
         running = true;
         timerOnPlay();
@@ -972,13 +1106,31 @@
         requestAnimationFrame(visualLoop);
         updateTransport();
         reanchor();
-      } else if (anchorChanged) {
-        reanchor();
+        warnBluetooth();
+      } else if (gridChanged) {
+        // Новая сетка вступает в силу по абсолютному server-таймлайну (lead-in),
+        // а не по моменту получения сообщения — все устройства переключаются синхронно.
+        pendingGrid = { at: st.startAtServerMs, st, acc };
+      } else {
+        accents = acc;
+        syncDots();
+        accentPreset.value = matchPreset(accents);
       }
-      if (st.bpm !== prevBpm) onManualBpmChange();
-    } else if (prevRunning) {
-      localStop();
+    } else {
+      pendingGrid = null;
+      applyGridVars(st, acc);
+      sess.anchorStart = st.startAtServerMs;
+      if (running) localStop();
     }
+    renderSession();
+  }
+
+  function applyPendingGrid() {
+    const p = pendingGrid;
+    pendingGrid = null;
+    applyGridVars(p.st, p.acc);
+    sess.anchorStart = p.st.startAtServerMs;
+    reanchor();
     renderSession();
   }
 
@@ -987,9 +1139,9 @@
     cancelPending();
     const period = 60000 / bpm;
     const nowS = serverNowMs() - trimMs;
-    const start = sess.state.startAtServerMs;
-    const k = Math.floor((nowS - start) / period) + 1;
-    nextNoteTime = ctx.currentTime + (start + k * period - nowS) / 1000;
+    const start = sess.anchorStart;
+    const k = Math.max(0, Math.ceil((nowS - start) / period));
+    nextNoteTime = ctx.currentTime + (start + k * period - nowS) / 1000 - outputLatencyS();
     nextBeat = ((k % beatsPerMeasure) + beatsPerMeasure) % beatsPerMeasure;
     scheduler();
   }
@@ -1038,13 +1190,13 @@
       .catch(() => { /* аватар необязателен */ });
   }
 
-  async function enterSession(code, isHost) {
+  async function enterSession(code, isHost, silent) {
     const api = fb.api;
     const root = api.ref(fb.db, 'sessions/' + code);
     const snap = await api.get(root);
     const val = snap.val();
     if (!val || !val.hostUid) {
-      showToast('Сессия не найдена', null);
+      if (!silent) showToast('Сессия не найдена', null);
       return false;
     }
     leaveSession(true);
@@ -1059,27 +1211,34 @@
       hostPresent: true,
       unsubs: [],
     };
-    const uid = authUser.uid;
-    const meRef = api.child(root, 'participants/' + uid);
-    if (!isHost) {
-      await api.set(meRef, { name: authUser.displayName || 'Гость', joinedAt: Date.now() });
-    }
-    api.onDisconnect(meRef).remove();
-    if (isHost) api.onDisconnect(api.child(root, 'state')).update({ running: false });
+    hostGoneAt = null;
+    pausedByHost = false;
+    pendingGrid = null;
+    saveSession();
+    attachPresence();
     sess.unsubs.push(api.onValue(api.child(root, 'state'), (s) => applyState(s.val())));
     sess.unsubs.push(api.onValue(api.child(root, 'participants'), (s) => {
       if (!sess) return;
       sess.participants = s.val() || {};
       const present = Boolean(sess.participants[sess.hostUid]);
-      if (!present && running) {
-        localStop();
-        showToast('Ведущий отключился — сессия на паузе', null);
+      if (present) {
+        hostGoneAt = null;
+        if (pausedByHost && sess.state.running) {
+          pausedByHost = false;
+          applyMirror(sess.state);
+          showToast('Ведущий вернулся — продолжаем', null);
+        }
+      } else if (!sess.isHost) {
+        hostGoneAt = hostGoneAt || Date.now();
       }
       sess.hostPresent = present;
       renderSession();
     }));
+    calTimer = setInterval(maybeCalibrate, CAL_EVERY_MS);
+    runCalibration();
     renderSession();
     applyState(val.state);
+    warnBluetooth();
     return true;
   }
 
@@ -1092,6 +1251,12 @@
     const wasHost = sess.isHost;
     for (const un of sess.unsubs) un();
     sess = null;
+    clearInterval(calTimer);
+    calTimer = null;
+    hostGoneAt = null;
+    pausedByHost = false;
+    pendingGrid = null;
+    if (!silent) localStorage.removeItem(LS_ROOM);
     if (uid) {
       const meRef = api.child(root, 'participants/' + uid);
       api.onDisconnect(meRef).cancel();
@@ -1194,6 +1359,7 @@
           remove: dbMod.remove,
           onValue: dbMod.onValue,
           onDisconnect: dbMod.onDisconnect,
+          serverTimestamp: dbMod.serverTimestamp,
           GoogleAuthProvider: authMod.GoogleAuthProvider,
           signInWithPopup: authMod.signInWithPopup,
           signOut: authMod.signOut,
@@ -1206,8 +1372,15 @@
           offsetSamples.push(v);
           if (offsetSamples.length > 7) offsetSamples.shift();
           offsetMs = median(offsetSamples);
-          sessOffsetEl.textContent = 'offset: ' + Math.round(offsetMs) + ' мс';
+          // Грубый offset — только bootstrap до первой своей калибровки.
+          if (useInfoOffset) {
+            appliedOffset = offsetMs;
+            sessOffsetEl.textContent = 'offset: ' + Math.round(appliedOffset) + ' мс';
+          }
         }
+      });
+      dbMod.onValue(dbMod.ref(db, '.info/connected'), (s) => {
+        if (s.val() === true) onConnected();
       });
       authMod.onAuthStateChanged(auth, (user) => {
         authUser = user;
@@ -1218,6 +1391,19 @@
           const c = pendingJoinCode;
           pendingJoinCode = null;
           joinSession(c);
+          return;
+        }
+        if (user && !sess) {
+          const saved = loadSavedSession();
+          if (saved) {
+            enterSession(saved.code, saved.role === 'host', true)
+              .then((ok) => {
+                if (!ok) localStorage.removeItem(LS_ROOM);
+              })
+              .catch(() => {
+                localStorage.removeItem(LS_ROOM);
+              });
+          }
         }
       });
       renderSession();
@@ -1243,7 +1429,7 @@
     }
   });
   signOutBtn.addEventListener('click', () => {
-    leaveSession(true);
+    leaveSession(false);
     if (fb) fb.api.signOut(fb.auth).catch(() => { /* уже вышли */ });
   });
   createSessionBtn.addEventListener('click', createSession);
@@ -1280,7 +1466,7 @@
       acc = acc.map((_, i) => preset === 'all' || (preset === 'first' && i === 0));
     }
     if (sess && sess.isHost) {
-      publishState({ sig, accents: acc });
+      publishState({ sig, accents: acc, startAtServerMs: serverNowMs() + LEAD_IN_MS });
       return;
     }
     beatsPerMeasure = sig;
@@ -1364,6 +1550,7 @@
 
   window.addEventListener('pagehide', persistPractice);
   window.addEventListener('beforeunload', persistPractice);
+  window.addEventListener('online', maybeCalibrate);
 
   document.addEventListener('keydown', (e) => {
     const t = e.target;
@@ -1385,7 +1572,10 @@
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && running) scheduler();
+    if (document.hidden) return;
+    maybeCalibrate();
+    if (sess && running) reanchor();
+    else if (running) scheduler();
   });
 
   buildBeats();
@@ -1414,5 +1604,11 @@
   setInterval(() => {
     renderPractice();
     renderAuto();
+    if (sess && !sess.isHost && hostGoneAt && running && Date.now() - hostGoneAt > HOST_GRACE_MS) {
+      pausedByHost = true;
+      localStop();
+      showToast('Ведущий отключился — сессия на паузе', null);
+    }
+    leadInEl.hidden = !(sess && running && serverNowMs() < sess.state.startAtServerMs);
   }, UI_EVERY_MS);
 })();

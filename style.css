@@ -633,6 +633,39 @@ select:disabled {
   cursor: not-allowed;
 }
 
+.lead-in {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 0.75rem;
+  letter-spacing: 0.12em;
+  color: var(--accent-strong);
+  animation: leadPulse 0.5s ease-in-out infinite;
+}
+
+@keyframes leadPulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+.sess-advanced summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  color: var(--muted);
+  user-select: none;
+}
+
+.sess-advanced[open] summary { margin-bottom: 10px; }
+
+.sess-advanced .trim-row { margin-top: 4px; }
+
+#sessQuality.q-good { color: #4ade80; }
+
+#sessQuality.q-warn { color: var(--accent-strong); }
+
+#sessQuality.q-bad { color: var(--danger); }
+
 @media (max-width: 360px) {
   .controls { padding: 14px; }
   .buttons { flex-direction: column; }
@@ -642,5 +675,6 @@ select:disabled {
   .pulse-ring.pulse,
   .pulse-ring.pulse-accent,
   .btn.flash,
-  .bpm.bump { animation: none; }
+  .bpm.bump,
+  .lead-in { animation: none; }
 }

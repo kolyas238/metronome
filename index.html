@@ -26,6 +26,7 @@
 
     <section class="display" aria-live="off">
       <div class="pulse-ring" id="pulseRing"></div>
+      <span class="lead-in" id="leadIn" hidden>входим…</span>
       <div class="bpm" id="bpmDisplay">120</div>
       <div class="bpm-label">BPM</div>
     </section>
@@ -151,17 +152,21 @@
 
       <div class="sess-meta">
         <span id="sessOffset">offset: 0 мс</span>
+        <span id="sessQuality"></span>
         <span id="sessCount">участников: 0</span>
         <span class="badge" id="hostBadge" hidden></span>
       </div>
 
       <div class="sess-participants" id="sessParticipants"></div>
 
-      <div class="volume-row trim-row">
-        <label class="voice-label" for="trimSlider">Подстройка, мс</label>
-        <input type="range" id="trimSlider" min="-100" max="100" step="1" value="0" aria-label="Подстройка, миллисекунды">
-        <span class="vol-value" id="trimValue">0 мс</span>
-      </div>
+      <details class="sess-advanced" id="sessAdvanced">
+        <summary>Дополнительно</summary>
+        <div class="volume-row trim-row">
+          <label class="voice-label" for="trimSlider">Микро-трим, мс</label>
+          <input type="range" id="trimSlider" min="-50" max="50" step="1" value="0" aria-label="Микро-трим, миллисекунды">
+          <span class="vol-value" id="trimValue">0 мс</span>
+        </div>
+      </details>
     </section>
   </main>
 

@@ -24,6 +24,13 @@
             "name": { ".validate": "newData.isString()" },
             "joinedAt": { ".validate": "newData.isNumber()" }
           }
+        },
+        "clock": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "newData.hasChildren(['clientSendMs', 'serverMs'])",
+            "clientSendMs": { ".validate": "newData.isNumber()" }
+          }
         }
       }
     }
