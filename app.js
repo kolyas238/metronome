@@ -55,7 +55,9 @@
   const BPM_PUBLISH_MS = 80;
   const LEAD_IN_MS = 400;
   const CAL_SAMPLES = 16;
-  const CAL_GAP_MS = 180;
+  const CAL_GAP_MS = 60;
+  const LS_CLOCK = 'metronome.clock';
+  const CLOCK_FRESH_MS = 3600000;
   const CAL_EVERY_MS = 30000;
   const HOST_GRACE_MS = 5000;
   const TRIM_MAX = 50;
@@ -320,6 +322,9 @@
     while (nextNoteTime < horizon) {
       nextNoteTime -= stepOffset() / 1000;
       scheduleClick(nextBeat, nextNoteTime);
+      if (sess) {
+        sess.lastHitLattice = Date.now() + (nextNoteTime - now) * 1000 + outputLatencyS() * 1000 + appliedOffset - trimMs;
+      }
       nextNoteTime += 60 / bpm;
       nextBeat = (nextBeat + 1) % beatsPerMeasure;
     }
@@ -872,6 +877,11 @@
       sessQualityEl.className = '';
       return;
     }
+    if (calibrating && !clockRtt) {
+      sessQualityEl.textContent = 'калибровка…';
+      sessQualityEl.className = 'q-warn';
+      return;
+    }
     if (useInfoOffset && !clockRtt) {
       sessQualityEl.textContent = 'калибровка недоступна';
       sessQualityEl.className = 'q-bad';
@@ -916,8 +926,21 @@
       clockOffset = median(best.map((s) => s.offset));
       useInfoOffset = false;
       if (!running) appliedOffset = clockOffset;
+      lsSet(LS_CLOCK, JSON.stringify({ offset: clockOffset, rtt: clockRtt, at: Date.now() }));
     }
     renderQuality();
+  }
+
+  function loadClock() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LS_CLOCK) || 'null');
+      if (raw && Number.isFinite(raw.offset) && Number.isFinite(raw.rtt) && Date.now() - raw.at < CLOCK_FRESH_MS) {
+        clockOffset = raw.offset;
+        clockRtt = raw.rtt;
+        useInfoOffset = false;
+        appliedOffset = clockOffset;
+      }
+    } catch (err) { /* повреждённое хранилище */ }
   }
 
   function maybeCalibrate() {
@@ -1140,7 +1163,12 @@
     const period = 60000 / bpm;
     const nowS = serverNowMs() - trimMs;
     const start = sess.anchorStart;
-    const k = Math.max(0, Math.ceil((nowS - start) / period));
+    // Без флама: первый удар новой сетки не раньше чем через 120 мс после последнего
+    // сыгранного (в координатах решётки, offset сокращается — одинаково на всех устройствах).
+    let k = Math.max(0, Math.ceil((nowS - start) / period));
+    if (sess.lastHitLattice !== null) {
+      k = Math.max(k, Math.ceil((sess.lastHitLattice + 120 - start) / period));
+    }
     nextNoteTime = ctx.currentTime + (start + k * period - nowS) / 1000 - outputLatencyS();
     nextBeat = ((k % beatsPerMeasure) + beatsPerMeasure) % beatsPerMeasure;
     scheduler();
@@ -1207,6 +1235,7 @@
       state: { epoch: 0, running: false, bpm, sig: beatsPerMeasure, accents: accents.slice(), startAtServerMs: 0 },
       epochLocal: val.state ? val.state.epoch : 0,
       anchorStart: null,
+      lastHitLattice: null,
       participants: {},
       hostPresent: true,
       unsubs: [],
@@ -1234,6 +1263,7 @@
       sess.hostPresent = present;
       renderSession();
     }));
+    loadClock();
     calTimer = setInterval(maybeCalibrate, CAL_EVERY_MS);
     runCalibration();
     renderSession();
