@@ -42,6 +42,7 @@
       <div class="poly-meta">
         <span id="polyCoin">Совпадений за цикл: 0</span>
         <span id="polyCycleInfo"></span>
+        <span id="polyMeetInfo" hidden></span>
       </div>
     </section>
 
@@ -103,6 +104,7 @@
           <button type="button" class="voice" id="voiceWood" aria-pressed="false">Вудблок</button>
           <button type="button" class="voice" id="voiceCowbell" aria-pressed="false">Ковбелл</button>
         </div>
+        <select id="voiceCustom" class="voice-custom" aria-label="Кастомный кит"></select>
       </div>
 
       <div class="buttons">
@@ -116,6 +118,10 @@
     </section>
 
     <section class="controls poly-panel" id="polyPanel" hidden aria-label="Полиритм">
+      <div class="mode-switch model-switch" role="group" aria-label="Модель">
+        <button type="button" class="mode-btn" id="modelRhythm" aria-pressed="true" title="Полиритм: разные скорости, один такт. Полиметр: одна скорость, разные такты.">Полиритм (общий такт)</button>
+        <button type="button" class="mode-btn" id="modelMeter" aria-pressed="false" title="Полиритм: разные скорости, один такт. Полиметр: одна скорость, разные такты.">Полиметр (общий темп)</button>
+      </div>
       <div class="poly-head">
         <span class="auto-title">Слои</span>
         <div class="poly-presets">
@@ -127,10 +133,20 @@
       <div class="poly-layers" id="polyLayers"></div>
       <div class="poly-actions">
         <button type="button" class="btn-small" id="polyAdd">+ Добавить слой</button>
-        <label class="poly-check"><input type="checkbox" id="polyLcm"> Сетка LCM</label>
+        <label class="poly-check" title="НОК долей слоёв — общая решётка, на которую попадает каждый клик (4 и 3 → 12 точек за цикл)"><input type="checkbox" id="polyLcm"> Сетка LCM</label>
         <label class="poly-check"><input type="checkbox" id="polyTrails" checked> Шлейфы</label>
         <button type="button" class="btn-small" id="polyReset">Сброс</button>
       </div>
+    </section>
+
+    <section class="controls samples-panel" aria-label="Сэмплы">
+      <div class="auto-head">
+        <span class="auto-title">Сэмплы</span>
+        <button type="button" class="btn-small" id="sampleClear" disabled>Удалить все</button>
+      </div>
+      <button type="button" class="sample-drop" id="sampleDrop">Перетащите аудиофайл сюда или кликните для выбора · wav, mp3, ogg, m4a, flac · до 5 МБ</button>
+      <input type="file" id="sampleFile" accept="audio/*,.wav,.mp3,.ogg,.m4a,.flac" hidden>
+      <div class="sample-list" id="sampleList"></div>
     </section>
 
     <section class="controls auto-panel" aria-label="Автоускорение">

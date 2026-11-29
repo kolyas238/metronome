@@ -61,6 +61,14 @@
   const POLY_LCM_CAP = 84;
   const POLY_MOVE_S = 0.1;
   const POLY_TRAIL_S = 0.3;
+  const POLY_TRAIL_ACCENT_S = 0.45;
+  const KIT_MAX = 12;
+  const SAMPLE_MAX_BYTES = 5 * 1024 * 1024;
+  const SAMPLE_MAX_S = 2;
+  const SAMPLE_FADE_S = 0.005;
+  const SAMPLE_PEAK = 0.9;
+  const IDB_NAME = 'metronome-samples';
+  const IDB_STORE = 'samples';
 
   const bpmDisplay = document.getElementById('bpmDisplay');
   const pulseRing = document.getElementById('pulseRing');
@@ -117,6 +125,14 @@
   const polyLcmToggle = document.getElementById('polyLcm');
   const polyTrailsToggle = document.getElementById('polyTrails');
   const polyResetBtn = document.getElementById('polyReset');
+  const modelRhythmBtn = document.getElementById('modelRhythm');
+  const modelMeterBtn = document.getElementById('modelMeter');
+  const polyMeetInfoEl = document.getElementById('polyMeetInfo');
+  const voiceCustomSelect = document.getElementById('voiceCustom');
+  const sampleDropEl = document.getElementById('sampleDrop');
+  const sampleFileInput = document.getElementById('sampleFile');
+  const sampleListEl = document.getElementById('sampleList');
+  const sampleClearBtn = document.getElementById('sampleClear');
 
   let bpm = 120;
   let beatsPerMeasure = 4;
@@ -156,6 +172,7 @@
   let autoCapReached = false;
 
   let polyMode = false;
+  let polyModel = 'rhythm';
   let polyLayers = [];
   let polyLcmOn = false;
   let polyTrailsOn = true;
@@ -168,6 +185,17 @@
   let polySize = { w: 300, dpr: 1 };
   const polyQueue = [];
   const polyScheduled = [];
+  let pmBeatTime = 0;
+  let pmBeatIdx = 0;
+  let pmWindowIdx = -1;
+  let pmWindowStart = 0;
+  let pmWindowBeats = 12;
+
+  let kits = [];
+  let kitIdSeq = 0;
+  let idbPromise = null;
+  let idbFailed = false;
+  let sampleTarget = null;
 
   const WORKER_SOURCE =
     'let id=null;onmessage=function(e){if(e.data==="start"){if(id===null){id=setInterval(function(){postMessage("tick")},' +
@@ -197,6 +225,14 @@
 
   function playVoice(id, kind, time, opts) {
     const o = opts || {};
+    // В синк-режиме киты не используются: ниже форсируется синк-тембр.
+    if (syncMode === 'off') {
+      const kit = kitOf(id);
+      if (kit) {
+        playKit(kit, kind, time, o);
+        return;
+      }
+    }
     let v = VOICES[id] || VOICES.click;
     let p = v[kind] || v.beat;
     if (syncMode !== 'off') {
@@ -277,6 +313,36 @@
       const i = activeClicks.indexOf(rec);
       if (i !== -1) activeClicks.splice(i, 1);
     };
+  }
+
+  function playKit(kit, kind, time, o) {
+    const useAccent = kind === 'accent' && kit.accentBuffer;
+    const buf = useAccent ? kit.accentBuffer : kit.buffer;
+    if (!buf) return;
+    // Нет акцент-слота — обычный сэмпл звучит громче; саб-удар — тише.
+    const level = kind === 'accent' ? (useAccent ? 0.9 : 1.0) : kind === 'sub' ? 0.35 : 0.7;
+    const dur = buf.duration;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, time);
+    gain.gain.linearRampToValueAtTime(level, time + Math.min(0.002, dur / 2));
+    gain.gain.setValueAtTime(level, time + Math.max(dur / 2, dur - SAMPLE_FADE_S));
+    gain.gain.linearRampToValueAtTime(0, time + dur);
+    gain.connect(o.dest || master);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = 1;
+    src.connect(gain);
+    src.start(time);
+    src.stop(time + dur + 0.02);
+    const rec = { sources: [src], gain, nodes: [gain, src], layerId: o.layerId || null };
+    activeClicks.push(rec);
+    src.onended = () => {
+      gain.disconnect();
+      src.disconnect();
+      const i = activeClicks.indexOf(rec);
+      if (i !== -1) activeClicks.splice(i, 1);
+    };
+    if (debug) console.log('[sample]', kit.name, useAccent ? 'accent' : kind, 't', time.toFixed(4));
   }
 
   function scheduleClick(beat, time) {
@@ -390,9 +456,6 @@
   }
 
   function startPolyGrid() {
-    polyCycleStart = ctx.currentTime + 0.06;
-    polyCycleT = beatsPerMeasure * 60 / bpm;
-    polyCycleSeq = 0;
     polyScheduled.length = 0;
     polyQueue.length = 0;
     for (const l of polyLayers) {
@@ -401,7 +464,18 @@
       l.startSeq = 0;
     }
     resetPolyVis();
-    polyQueue.push({ kind: 'cycle', time: polyCycleStart, T: polyCycleT, seq: 0 });
+    if (polyModel === 'meter') {
+      pmBeatTime = ctx.currentTime + 0.06;
+      pmBeatIdx = 0;
+      pmWindowIdx = -1;
+      pmWindowStart = pmBeatTime;
+      pmWindowBeats = Math.max(1, polyLcm());
+    } else {
+      polyCycleStart = ctx.currentTime + 0.06;
+      polyCycleT = beatsPerMeasure * 60 / bpm;
+      polyCycleSeq = 0;
+      polyQueue.push({ kind: 'cycle', time: polyCycleStart, T: polyCycleT, seq: 0 });
+    }
     startTimer();
     scheduler();
     startPolyLoop();
@@ -433,6 +507,7 @@
     pulseRing.classList.remove('pulse', 'pulse-accent');
     if (polyMode && polyVis) {
       for (const m of polyVis.markers.values()) m.trail.length = 0;
+      polyVis.frozenNow = ctx ? ctx.currentTime : 0;
     }
     updateTransport();
   }
@@ -663,10 +738,11 @@
     for (const key of VOICE_ORDER) {
       voiceBtns[key].setAttribute('aria-pressed', String(key === voice));
     }
+    voiceCustomSelect.value = kitOf(voice) ? voice : '';
   }
 
   function setVoice(id, preview) {
-    if (!VOICES[id]) return;
+    if (!VOICES[id] && !kitOf(id)) return;
     voice = id;
     updateVoiceUI();
     persistSound();
@@ -681,7 +757,7 @@
       const raw = JSON.parse(localStorage.getItem(LS_SOUND) || '{}');
       volume = Math.round(clampNum(raw.volume, 0, 100, VOL_DEFAULT));
       muted = Boolean(raw.muted);
-      voice = VOICES[raw.voice] ? raw.voice : 'click';
+      voice = VOICES[raw.voice] || (typeof raw.voice === 'string' && raw.voice.indexOf('kit:') === 0) ? raw.voice : 'click';
     } catch (err) { /* останутся дефолты */ }
   }
 
@@ -1279,10 +1355,11 @@ registerProcessor('sync-detector', SyncDetector);
       id: ++polyIdSeq,
       n: nn,
       pendingN: null,
-      voice: VOICES[o.voice] ? o.voice : 'click',
+      voice: VOICES[o.voice] || (typeof o.voice === 'string' && o.voice.indexOf('kit:') === 0) ? o.voice : 'click',
       gain: Math.round(clampNum(o.gain, 0, 100, 80)),
       mute: Boolean(o.mute),
       solo: Boolean(o.solo),
+      strongOnly: Boolean(o.strongOnly),
       accents: Array.from({ length: nn }, (_, i) => (src ? Boolean(src[i]) : i === 0)),
       nextIdx: 0,
       startSeq: 0,
@@ -1300,6 +1377,7 @@ registerProcessor('sync-detector', SyncDetector);
       const raw = JSON.parse(localStorage.getItem(LS_POLY) || '{}');
       polyLcmOn = Boolean(raw.lcm);
       polyTrailsOn = raw.trails !== false;
+      polyModel = raw.model === 'meter' ? 'meter' : 'rhythm';
       const arr = Array.isArray(raw.layers) ? raw.layers.slice(0, POLY_MAX) : [];
       polyLayers = arr.map((l) => makePolyLayer(l && l.n, l || {}));
       enabled = Boolean(raw.enabled);
@@ -1307,12 +1385,15 @@ registerProcessor('sync-detector', SyncDetector);
     if (!polyLayers.length) polyLayers = defaultPolyLayers();
     polyLcmToggle.checked = polyLcmOn;
     polyTrailsToggle.checked = polyTrailsOn;
+    modelRhythmBtn.setAttribute('aria-pressed', String(polyModel === 'rhythm'));
+    modelMeterBtn.setAttribute('aria-pressed', String(polyModel === 'meter'));
     if (enabled) enterPoly();
   }
 
   function persistPoly() {
     lsSet(LS_POLY, JSON.stringify({
       enabled: polyMode,
+      model: polyModel,
       lcm: polyLcmOn,
       trails: polyTrailsOn,
       layers: polyLayers.map((l) => {
@@ -1323,6 +1404,7 @@ registerProcessor('sync-detector', SyncDetector);
           gain: l.gain,
           mute: l.mute,
           solo: l.solo,
+          strongOnly: l.strongOnly,
           accents: Array.from({ length: n }, (_, i) => Boolean(l.accents[i])),
         };
       }),
@@ -1395,8 +1477,12 @@ registerProcessor('sync-detector', SyncDetector);
     for (let i = polyQueue.length - 1; i >= 0; i--) {
       if (polyQueue[i].time < now - 0.1) {
         const ev = polyQueue.splice(i, 1)[0];
-        if (ev.kind === 'cycle') applyPolyEvent(ev, now);
+        if (ev.kind === 'cycle' || ev.kind === 'window') applyPolyEvent(ev, now);
       }
+    }
+    if (polyModel === 'meter') {
+      scheduleMeter(horizon);
+      return;
     }
     while (polyCycleStart + polyCycleT <= horizon) {
       drainPolyCycle(horizon);
@@ -1428,43 +1514,100 @@ registerProcessor('sync-detector', SyncDetector);
     }
   }
 
-  function schedulePolyClick(k, l, j, t) {
+  function schedulePolyClick(k, l, j, t, silent, beatIdx) {
     const accent = Boolean(l.accents[j]);
-    const tone = POLY_TONES[k % POLY_TONES.length];
-    playVoice(l.voice, accent ? 'accent' : 'beat', t, {
-      f: accent ? tone * 1.5 : tone,
-      dest: ensureLayerGain(l),
-      layerId: l.id,
-    });
-    polyQueue.push({ kind: 'click', layerId: l.id, k, j, n: l.n, time: t, accent });
-    for (const s of polyScheduled) {
-      if (s.layerId === l.id) continue;
-      if (Math.abs(s.time - t) <= POLY_COIN_S) {
-        const frac = (t - polyCycleStart) / polyCycleT;
-        polyQueue.push({ kind: 'coin', time: t, frac, ids: [s.layerId, l.id] });
-        if (debug) console.log('[poly] coincidence cycle', polyCycleSeq, 'layers', s.k + 1, k + 1, 't', t.toFixed(4));
-      }
+    if (!silent) {
+      const tone = POLY_TONES[k % POLY_TONES.length];
+      playVoice(l.voice, accent ? 'accent' : 'beat', t, {
+        f: accent ? tone * 1.5 : tone,
+        dest: ensureLayerGain(l),
+        layerId: l.id,
+      });
     }
-    polyScheduled.push({ layerId: l.id, k, j, time: t });
-    if (debug) console.log('[poly] click layer', k + 1, 'j', j, 't', t.toFixed(4), accent ? 'accent' : 'beat');
+    polyQueue.push({ kind: 'click', layerId: l.id, k, j, n: l.n, time: t, accent, silent: Boolean(silent), beat: beatIdx });
+    if (polyModel === 'rhythm') {
+      for (const s of polyScheduled) {
+        if (s.layerId === l.id) continue;
+        if (Math.abs(s.time - t) <= POLY_COIN_S) {
+          const frac = (t - polyCycleStart) / polyCycleT;
+          polyQueue.push({ kind: 'coin', time: t, frac, ids: [s.layerId, l.id] });
+          if (debug) console.log('[poly] coincidence cycle', polyCycleSeq, 'layers', s.k + 1, k + 1, 't', t.toFixed(4));
+        }
+      }
+      polyScheduled.push({ layerId: l.id, k, j, time: t });
+    }
+    if (debug) {
+      if (silent) console.log('[poly] silent layer', k + 1, 'j', j, 't', t.toFixed(4));
+      else console.log('[poly] click layer', k + 1, 'j', j, 't', t.toFixed(4), accent ? 'accent' : 'beat');
+    }
+  }
+
+  function scheduleMeter(horizon) {
+    // Полиметр: общий темп, каждый слой кликает на каждом мастере-бите;
+    // сильные доли встречаются каждые LCM(n_k) долей.
+    while (pmBeatTime < horizon) {
+      const b = pmBeatIdx;
+      const m = Math.max(1, polyLcm());
+      if (b % m === 0) {
+        pmWindowIdx++;
+        pmWindowStart = pmBeatTime;
+        pmWindowBeats = m;
+        polyQueue.push({ kind: 'window', time: pmBeatTime, beats: m, idx: pmWindowIdx });
+        if (debug) console.log('[poly] window', pmWindowIdx, 'beats', m, 'T', ((m * 60) / bpm).toFixed(3));
+      }
+      const accented = [];
+      for (let k = 0; k < polyLayers.length; k++) {
+        const l = polyLayers[k];
+        const j = b % l.n;
+        const accent = Boolean(l.accents[j]);
+        if (accent) accented.push(k);
+        schedulePolyClick(k, l, j, pmBeatTime, l.strongOnly && !accent, b);
+      }
+      if (accented.length >= 2) {
+        polyQueue.push({ kind: 'meeting', time: pmBeatTime, ks: accented, beat: b, window: pmWindowIdx });
+        if (debug) console.log('[poly] meeting window', pmWindowIdx, 'beat', b, 'layers', accented.map((k) => k + 1).join(','), 't', pmBeatTime.toFixed(4));
+      }
+      pmBeatIdx++;
+      pmBeatTime += 60 / bpm;
+    }
   }
 
   function restartPolyGrid() {
     if (!ctx) return;
     cancelPendingClicks();
-    polyCycleStart = ctx.currentTime + 0.06;
-    polyCycleT = beatsPerMeasure * 60 / bpm;
-    polyCycleSeq++;
     polyScheduled.length = 0;
     polyQueue.length = 0;
     for (const l of polyLayers) {
       if (l.pendingN !== null) { l.n = l.pendingN; l.pendingN = null; }
       l.nextIdx = 0;
-      l.startSeq = polyCycleSeq;
     }
     resetPolyVis();
-    polyQueue.push({ kind: 'cycle', time: polyCycleStart, T: polyCycleT, seq: polyCycleSeq });
+    if (polyModel === 'meter') {
+      pmBeatTime = ctx.currentTime + 0.06;
+      pmBeatIdx = 0;
+      pmWindowIdx = -1;
+      pmWindowStart = pmBeatTime;
+      pmWindowBeats = Math.max(1, polyLcm());
+      for (const l of polyLayers) l.startSeq = 0;
+    } else {
+      polyCycleStart = ctx.currentTime + 0.06;
+      polyCycleT = beatsPerMeasure * 60 / bpm;
+      polyCycleSeq++;
+      for (const l of polyLayers) l.startSeq = polyCycleSeq;
+      polyQueue.push({ kind: 'cycle', time: polyCycleStart, T: polyCycleT, seq: polyCycleSeq });
+    }
     scheduler();
+  }
+
+  function setPolyModel(model) {
+    if (polyModel === model) return;
+    polyModel = model;
+    modelRhythmBtn.setAttribute('aria-pressed', String(model === 'rhythm'));
+    modelMeterBtn.setAttribute('aria-pressed', String(model === 'meter'));
+    if (running) restartPolyGrid();
+    else resetPolyVis();
+    renderPolyMeta();
+    persistPoly();
   }
 
   function addPolyLayer() {
@@ -1473,7 +1616,7 @@ registerProcessor('sync-detector', SyncDetector);
       return;
     }
     const l = makePolyLayer(polyLayers.length === 0 ? 4 : 3);
-    l.startSeq = running ? polyCycleSeq + 1 : 0;
+    l.startSeq = running && polyModel === 'rhythm' ? polyCycleSeq + 1 : 0;
     polyLayers.push(l);
     buildPolyRows();
     renderPolyMeta();
@@ -1517,9 +1660,15 @@ registerProcessor('sync-detector', SyncDetector);
     const n = Math.round(clampNum(value, POLY_N_MIN, POLY_N_MAX, l.n));
     const cur = l.pendingN === null ? l.n : l.pendingN;
     if (n === cur) return;
-    // Новое число долей вступает со следующего цикла — без дыр и двойных ударов.
-    l.pendingN = n === l.n ? null : n;
     l.accents = Array.from({ length: n }, (_, j) => Boolean(l.accents[j]));
+    if (polyModel === 'meter') {
+      // В полиметре клик на каждом бите — смена n меняет только цикл/акценты, без сбоев.
+      l.n = n;
+      l.pendingN = null;
+    } else {
+      // Новое число долей вступает со следующего цикла — без дыр и двойных ударов.
+      l.pendingN = n === l.n ? null : n;
+    }
     buildPolyRows();
     renderPolyMeta();
     persistPoly();
@@ -1569,6 +1718,19 @@ registerProcessor('sync-detector', SyncDetector);
     return 'custom';
   }
 
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  }
+
+  function voiceOptionsHtml(selected) {
+    let html = VOICE_ORDER.map((v) => '<option value="' + v + '"' + (v === selected ? ' selected' : '') + '>' + VOICE_NAMES[v] + '</option>').join('');
+    for (const kit of kits) {
+      html += '<option value="kit:' + kit.id + '"' + (selected === 'kit:' + kit.id ? ' selected' : '') + '>' + escapeHtml(kit.name) + '</option>';
+    }
+    html += '<option value="__load">+ Загрузить…</option>';
+    return html;
+  }
+
   function buildPolyRows() {
     polyLayersEl.textContent = '';
     polyLegendEl.textContent = '';
@@ -1590,10 +1752,11 @@ registerProcessor('sync-detector', SyncDetector);
           '</div>' +
           '<span class="poly-implied"></span>' +
           '<select class="poly-voice" aria-label="Тембр слоя ' + (k + 1) + '">' +
-            VOICE_ORDER.map((v) => '<option value="' + v + '"' + (v === l.voice ? ' selected' : '') + '>' + VOICE_NAMES[v] + '</option>').join('') +
+            voiceOptionsHtml(l.voice) +
           '</select>' +
           '<button type="button" class="poly-toggle poly-mute" aria-pressed="' + l.mute + '" aria-label="Mute слоя ' + (k + 1) + '" title="Mute слоя">M</button>' +
           '<button type="button" class="poly-toggle poly-solo" aria-pressed="' + l.solo + '" aria-label="Solo слоя ' + (k + 1) + '" title="Solo слоя">S</button>' +
+          '<button type="button" class="poly-toggle poly-strong" aria-pressed="' + l.strongOnly + '" aria-label="Слой ' + (k + 1) + ': клик только на сильных" title="Клик только на сильных долях">A</button>' +
           '<button type="button" class="poly-del" aria-label="Удалить слой ' + (k + 1) + '" title="Удалить слой">✕</button>' +
         '</div>' +
         '<div class="poly-bottom">' +
@@ -1617,13 +1780,37 @@ registerProcessor('sync-detector', SyncDetector);
 
       const voiceSel = row.querySelector('.poly-voice');
       voiceSel.addEventListener('change', () => {
-        l.voice = VOICES[voiceSel.value] ? voiceSel.value : 'click';
+        if (voiceSel.value === '__load') {
+          voiceSel.value = l.voice;
+          openSamplePicker({ layer: l });
+          return;
+        }
+        l.voice = VOICES[voiceSel.value] || kitOf(voiceSel.value) ? voiceSel.value : 'click';
         persistPoly();
         if (!muted) {
           ensureAudio();
           const tone = POLY_TONES[k % POLY_TONES.length];
           playVoice(l.voice, 'accent', ctx.currentTime + 0.01, { f: tone * 1.5, dest: ensureLayerGain(l), layerId: l.id });
         }
+      });
+
+      const strongEl = row.querySelector('.poly-strong');
+      strongEl.addEventListener('click', () => {
+        l.strongOnly = !l.strongOnly;
+        strongEl.setAttribute('aria-pressed', String(l.strongOnly));
+        persistPoly();
+      });
+
+      row.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        row.classList.add('drop-hint');
+      });
+      row.addEventListener('dragleave', () => row.classList.remove('drop-hint'));
+      row.addEventListener('drop', (e) => {
+        e.preventDefault();
+        row.classList.remove('drop-hint');
+        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (f) handleSampleFile(f, { layer: l });
       });
 
       const gainEl = row.querySelector('.poly-gain');
@@ -1696,13 +1883,33 @@ registerProcessor('sync-detector', SyncDetector);
     const legend = polyLegendEl.children;
     polyLayers.forEach((l, k) => {
       const n = l.pendingN === null ? l.n : l.pendingN;
-      const implied = Math.round(((n * 60) / T) * 10) / 10;
-      if (rows[k]) rows[k].querySelector('.poly-implied').textContent = implied + ' BPM';
+      const label = polyModel === 'meter'
+        ? 'такт ' + n + ' долей · цикл ' + ((n * 60) / bpm).toFixed(2) + ' с'
+        : Math.round(((n * 60) / T) * 10) / 10 + ' BPM';
+      if (rows[k]) rows[k].querySelector('.poly-implied').textContent = label;
       if (legend[k]) legend[k].querySelector('b').textContent = String(n);
     });
     const m = polyLcm();
-    polyCycleInfoEl.textContent = 'цикл ' + T.toFixed(2) + ' с' +
-      (polyLcmOn ? ' · LCM ' + m + (m > POLY_LCM_CAP ? ' (сетка скрыта)' : '') : '');
+    if (polyModel === 'meter') {
+      polyCycleInfoEl.textContent = 'общий старт каждые ' + m + ' долей = ' + ((m * 60) / bpm).toFixed(2) + ' с';
+      polyMeetInfoEl.hidden = false;
+      updateMeetCountdown();
+    } else {
+      polyCycleInfoEl.textContent = 'цикл ' + T.toFixed(2) + ' с' +
+        (polyLcmOn ? ' · LCM ' + m + (m > POLY_LCM_CAP ? ' (сетка скрыта)' : '') : '');
+      polyMeetInfoEl.hidden = true;
+    }
+  }
+
+  function updateMeetCountdown() {
+    if (!polyVis || polyModel !== 'meter') return;
+    const m = Math.max(1, polyVis.windowBeats);
+    const left = m - (polyVis.beatIdx % m);
+    polyMeetInfoEl.textContent = 'до встречи: ' + left + ' долей';
+  }
+
+  function coinLabel(n) {
+    return (polyModel === 'meter' ? 'Встреч сильных за окно: ' : 'Совпадений за цикл: ') + n;
   }
 
   function sizePolyCanvas() {
@@ -1720,13 +1927,19 @@ registerProcessor('sync-detector', SyncDetector);
       seq: -1,
       flashT: -1,
       coins: 0,
+      windowBeats: Math.max(1, polyLcm()),
+      windowIdx: -1,
+      beatIdx: 0,
+      lastBeat: null,
+      frozenNow: null,
       markers: new Map(),
       effects: [],
     };
     for (const l of polyLayers) {
-      polyVis.markers.set(l.id, { curJ: 0, prevJ: 0, moveT: -1, trail: [], n: l.n });
+      polyVis.markers.set(l.id, { curJ: 0, prevJ: 0, moveT: -1, trail: [], n: l.n, accentUntil: -1 });
     }
-    polyCoinEl.textContent = 'Совпадений за цикл: 0';
+    polyCoinEl.textContent = coinLabel(0);
+    updateMeetCountdown();
   }
 
   function startPolyLoop() {
@@ -1780,13 +1993,22 @@ registerProcessor('sync-detector', SyncDetector);
       polyVis.seq = ev.seq;
       polyVis.coins = 0;
       polyVis.flashT = ev.time;
-      polyCoinEl.textContent = 'Совпадений за цикл: 0';
+      polyCoinEl.textContent = coinLabel(0);
+      return;
+    }
+    if (ev.kind === 'window') {
+      polyVis.windowBeats = ev.beats;
+      polyVis.windowIdx = ev.idx;
+      polyVis.coins = 0;
+      polyVis.flashT = ev.time;
+      polyCoinEl.textContent = coinLabel(0);
+      updateMeetCountdown();
       return;
     }
     if (ev.kind === 'click') {
       let m = polyVis.markers.get(ev.layerId);
       if (!m) {
-        m = { curJ: ev.j, prevJ: ev.j, moveT: ev.time, trail: [], n: ev.n };
+        m = { curJ: ev.j, prevJ: ev.j, moveT: ev.time, trail: [], n: ev.n, accentUntil: -1 };
         polyVis.markers.set(ev.layerId, m);
       } else {
         m.prevJ = m.curJ;
@@ -1794,22 +2016,34 @@ registerProcessor('sync-detector', SyncDetector);
         m.moveT = ev.time;
         m.n = ev.n;
       }
+      if (ev.beat !== undefined) {
+        polyVis.beatIdx = ev.beat;
+        polyVis.lastBeat = { time: ev.time, idx: ev.beat };
+        updateMeetCountdown();
+      }
+      if (ev.silent) return;
+      if (ev.accent) m.accentUntil = ev.time + POLY_TRAIL_ACCENT_S;
       const k = polyLayers.findIndex((l) => l.id === ev.layerId);
       if (k !== -1) {
         const p = vertexPos(polyGeom(), k, ev.j, ev.n);
-        polyVis.effects.push({ type: 'pulse', x: p.x, y: p.y, t0: ev.time, color: POLY_COLORS[k % POLY_COLORS.length], accent: ev.accent });
+        polyVis.effects.push({
+          type: 'pulse', x: p.x, y: p.y, t0: ev.time,
+          color: POLY_COLORS[k % POLY_COLORS.length], accent: ev.accent,
+          r0: ev.accent ? 8 : 5, r1: ev.accent ? 48 : 31,
+          a0: ev.accent ? 0.95 : 0.7, dur: ev.accent ? 0.4 : 0.25,
+        });
       }
       const li = polyLegendEl.querySelector('[data-id="' + ev.layerId + '"]');
       if (li) {
-        li.classList.remove('pulse');
+        li.classList.remove('pulse', 'pulse-strong');
         void li.offsetWidth;
-        li.classList.add('pulse');
+        li.classList.add(ev.accent ? 'pulse-strong' : 'pulse');
       }
       return;
     }
     if (ev.kind === 'coin') {
       polyVis.coins++;
-      polyCoinEl.textContent = 'Совпадений за цикл: ' + polyVis.coins;
+      polyCoinEl.textContent = coinLabel(polyVis.coins);
       const g = polyGeom();
       const a = -Math.PI / 2 + Math.PI * 2 * ev.frac;
       const rs = ev.ids
@@ -1818,6 +2052,18 @@ registerProcessor('sync-detector', SyncDetector);
         .map((k) => g.radii[k]);
       const r = rs.length ? rs.reduce((s, v) => s + v, 0) / rs.length : g.maxR * 0.65;
       polyVis.effects.push({ type: 'coin', x: g.cx + r * Math.cos(a), y: g.cy + r * Math.sin(a), t0: ev.time });
+      return;
+    }
+    if (ev.kind === 'meeting') {
+      polyVis.coins++;
+      polyCoinEl.textContent = coinLabel(polyVis.coins);
+      polyVis.flashT = ev.time;
+      const g = polyGeom();
+      const k = ev.ks[0];
+      const l = polyLayers[k];
+      const p = l ? vertexPos(g, k, ev.beat % l.n, l.n) : { x: g.cx, y: g.cy - g.maxR };
+      polyVis.effects.push({ type: 'coin', x: p.x, y: p.y, t0: ev.time });
+      updateMeetCountdown();
     }
   }
 
@@ -1848,8 +2094,16 @@ registerProcessor('sync-detector', SyncDetector);
     c.beginPath();
     c.arc(g.cx, g.cy, g.ringR, 0, Math.PI * 2);
     c.stroke();
-    if (running && polyVis && polyVis.cycleT > 0) {
-      const p = Math.min(1, Math.max(0, (now - polyVis.cycleStart) / polyVis.cycleT));
+    if (running && polyVis) {
+      let p = 0;
+      if (polyModel === 'meter') {
+        if (polyVis.lastBeat) {
+          const beatsFloat = polyVis.lastBeat.idx + Math.max(0, now - polyVis.lastBeat.time) / (60 / bpm);
+          p = (beatsFloat % Math.max(1, polyVis.windowBeats)) / Math.max(1, polyVis.windowBeats);
+        }
+      } else if (polyVis.cycleT > 0) {
+        p = Math.min(1, Math.max(0, (now - polyVis.cycleStart) / polyVis.cycleT));
+      }
       if (p > 0) {
         c.strokeStyle = 'rgba(56, 189, 248, 0.6)';
         c.beginPath();
@@ -1870,11 +2124,33 @@ registerProcessor('sync-detector', SyncDetector);
     if (polyLcmOn) {
       const m = polyLcm();
       if (m <= POLY_LCM_CAP) {
-        c.fillStyle = 'rgba(139, 148, 167, 0.3)';
+        // Точки решётки, на которые попадают акценты слоёв, — в цвет слоя и крупнее.
+        const tint = new Map();
+        if (polyModel === 'rhythm') {
+          polyLayers.forEach((l, k) => {
+            for (let j = 0; j < l.n; j++) {
+              if (l.accents[j]) {
+                const idx = Math.round((j * m) / l.n);
+                if (!tint.has(idx)) tint.set(idx, POLY_COLORS[k % POLY_COLORS.length]);
+              }
+            }
+          });
+        } else {
+          for (let b = 0; b < m; b++) {
+            for (let k = 0; k < polyLayers.length; k++) {
+              if (polyLayers[k].accents[b % polyLayers[k].n]) {
+                tint.set(b, POLY_COLORS[k % POLY_COLORS.length]);
+                break;
+              }
+            }
+          }
+        }
         for (let i = 0; i < m; i++) {
           const a = -Math.PI / 2 + (Math.PI * 2 * i) / m;
+          const col = tint.get(i);
+          c.fillStyle = col ? hexToRgba(col, 0.85) : 'rgba(139, 148, 167, 0.3)';
           c.beginPath();
-          c.arc(g.cx + (g.ringR - 8) * Math.cos(a), g.cy + (g.ringR - 8) * Math.sin(a), 1.5, 0, Math.PI * 2);
+          c.arc(g.cx + (g.ringR - 8) * Math.cos(a), g.cy + (g.ringR - 8) * Math.sin(a), col ? 2.5 : 1.5, 0, Math.PI * 2);
           c.fill();
         }
       }
@@ -1892,34 +2168,74 @@ registerProcessor('sync-detector', SyncDetector);
       }
       c.closePath();
       c.stroke();
+      // Вершины по состоянию акцентов: сильный — залитый диск со свечением, обычный — тусклое кольцо.
       for (let j = 0; j < n; j++) {
         const p = vertexPos(g, k, j, n);
-        c.fillStyle = hexToRgba(color, j === 0 ? 0.95 : 0.5);
-        c.beginPath();
-        c.arc(p.x, p.y, j === 0 ? 4 : 2.5, 0, Math.PI * 2);
-        c.fill();
+        if (l.accents[j]) {
+          c.shadowColor = color;
+          c.shadowBlur = 10;
+          c.fillStyle = hexToRgba(color, 0.95);
+          c.beginPath();
+          c.arc(p.x, p.y, 5, 0, Math.PI * 2);
+          c.fill();
+          c.shadowBlur = 0;
+        } else {
+          c.lineWidth = 1.5;
+          c.strokeStyle = hexToRgba(color, 0.4);
+          c.beginPath();
+          c.arc(p.x, p.y, 3, 0, Math.PI * 2);
+          c.stroke();
+        }
+        if (j === 0) {
+          c.lineWidth = 1.5;
+          c.strokeStyle = hexToRgba(color, 0.5);
+          c.beginPath();
+          c.arc(p.x, p.y, 8, 0, Math.PI * 2);
+          c.stroke();
+        }
       }
       const m = polyVis ? polyVis.markers.get(l.id) : null;
       if (!m) return;
       const mn = m.n || n;
-      const p = m.moveT < 0 ? 1 : Math.min(1, Math.max(0, (now - m.moveT) / POLY_MOVE_S));
-      const e = 1 - Math.pow(1 - p, 3);
-      const from = vertexPos(g, k, m.prevJ, mn);
-      const to = vertexPos(g, k, m.curJ, mn);
-      const x = from.x + (to.x - from.x) * e;
-      const y = from.y + (to.y - from.y) * e;
+      let x;
+      let y;
+      if (polyModel === 'meter' && polyVis.lastBeat) {
+        // Непрерывная орбита: 1 оборот за цикл слоя, клик при пересечении вершины.
+        const tNow = running ? now : polyVis.frozenNow || now;
+        const beatsFloat = polyVis.lastBeat.idx + Math.max(0, tNow - polyVis.lastBeat.time) / (60 / bpm);
+        const a = -Math.PI / 2 + Math.PI * 2 * ((beatsFloat % mn) / mn);
+        const r = g.radii[k] !== undefined ? g.radii[k] : g.maxR * 0.6;
+        x = g.cx + r * Math.cos(a);
+        y = g.cy + r * Math.sin(a);
+      } else {
+        const p = m.moveT < 0 ? 1 : Math.min(1, Math.max(0, (now - m.moveT) / POLY_MOVE_S));
+        const e = 1 - Math.pow(1 - p, 3);
+        const from = vertexPos(g, k, m.prevJ, mn);
+        const to = vertexPos(g, k, m.curJ, mn);
+        x = from.x + (to.x - from.x) * e;
+        y = from.y + (to.y - from.y) * e;
+      }
+      // Текущая вершина подсвечена кольцом, как в панели.
+      const cur = vertexPos(g, k, m.curJ, mn);
+      c.lineWidth = 1.5;
+      c.strokeStyle = hexToRgba(color, 0.55);
+      c.beginPath();
+      c.arc(cur.x, cur.y, 9, 0, Math.PI * 2);
+      c.stroke();
+      const boosted = now < m.accentUntil;
+      const trailS = boosted ? POLY_TRAIL_ACCENT_S : POLY_TRAIL_S;
       if (running && polyTrailsOn) {
         m.trail.push({ x, y, t: now });
-        if (m.trail.length > 60) m.trail.shift();
+        if (m.trail.length > 90) m.trail.shift();
       }
-      while (m.trail.length && now - m.trail[0].t > POLY_TRAIL_S) m.trail.shift();
+      while (m.trail.length && now - m.trail[0].t > trailS) m.trail.shift();
       if (m.trail.length > 1) {
-        c.lineWidth = 2.5;
+        c.lineWidth = boosted ? 3 : 2.5;
         c.lineCap = 'round';
         for (let i = 1; i < m.trail.length; i++) {
           const a = m.trail[i - 1];
           const b = m.trail[i];
-          const alpha = (1 - (now - b.t) / POLY_TRAIL_S) * 0.45;
+          const alpha = (1 - (now - b.t) / trailS) * (boosted ? 0.75 : 0.45);
           if (alpha <= 0) continue;
           c.strokeStyle = hexToRgba(color, alpha);
           c.beginPath();
@@ -1942,14 +2258,25 @@ registerProcessor('sync-detector', SyncDetector);
         const f = fx[i];
         const age = now - f.t0;
         if (f.type === 'pulse') {
-          const dur = f.accent ? 0.32 : 0.25;
-          if (age < 0 || age >= dur) { fx.splice(i, 1); continue; }
-          const p = age / dur;
-          c.lineWidth = 2;
-          c.strokeStyle = hexToRgba(f.color, (1 - p) * 0.7);
+          if (age < 0 || age >= f.dur) { fx.splice(i, 1); continue; }
+          const p = age / f.dur;
+          c.lineWidth = f.accent ? 3 : 2;
+          c.strokeStyle = hexToRgba(f.color, (1 - p) * f.a0);
           c.beginPath();
-          c.arc(f.x, f.y, 5 + 26 * p, 0, Math.PI * 2);
+          c.arc(f.x, f.y, f.r0 + (f.r1 - f.r0) * p, 0, Math.PI * 2);
           c.stroke();
+          if (f.accent) {
+            // Акцентный взрыв заметно крупнее и ярче: второе кольцо + вспышка в центре.
+            c.lineWidth = 2;
+            c.strokeStyle = hexToRgba(f.color, (1 - p) * f.a0 * 0.8);
+            c.beginPath();
+            c.arc(f.x, f.y, (f.r0 + (f.r1 - f.r0) * p) * 0.6, 0, Math.PI * 2);
+            c.stroke();
+            c.fillStyle = hexToRgba(f.color, (1 - p) * 0.5);
+            c.beginPath();
+            c.arc(f.x, f.y, 5 * (1 - p) + 1, 0, Math.PI * 2);
+            c.fill();
+          }
         } else if (f.type === 'coin') {
           const dur = 0.5;
           if (age < 0 || age >= dur) { fx.splice(i, 1); continue; }
@@ -1974,6 +2301,8 @@ registerProcessor('sync-detector', SyncDetector);
 
   modePolyBtn.addEventListener('click', enterPoly);
   modeNormalBtn.addEventListener('click', exitPoly);
+  modelRhythmBtn.addEventListener('click', () => setPolyModel('rhythm'));
+  modelMeterBtn.addEventListener('click', () => setPolyModel('meter'));
   polyAddBtn.addEventListener('click', addPolyLayer);
   polyResetBtn.addEventListener('click', resetPolyConfig);
   document.getElementById('polyPreset32').addEventListener('click', () => applyPolyPreset(3, 2));
@@ -1995,23 +2324,425 @@ registerProcessor('sync-detector', SyncDetector);
     if (polyMode) sizePolyCanvas();
   });
 
+  // --- Кастомные сэмплы: киты (обычный клик + акцент) в IndexedDB ---
+
+  function kitOf(id) {
+    if (typeof id !== 'string' || id.indexOf('kit:') !== 0) return null;
+    const kid = id.slice(4);
+    return kits.find((k) => k.id === kid) || null;
+  }
+
+  function openIdb() {
+    if (idbPromise) return idbPromise;
+    idbPromise = new Promise((resolve) => {
+      if (!window.indexedDB) { idbFailed = true; resolve(null); return; }
+      let req;
+      try { req = window.indexedDB.open(IDB_NAME, 1); } catch (err) { idbFailed = true; resolve(null); return; }
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE, { keyPath: 'id' });
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => { idbFailed = true; resolve(null); };
+      req.onblocked = () => { idbFailed = true; resolve(null); };
+    });
+    return idbPromise;
+  }
+
+  function idbTx(mode, fn) {
+    return openIdb().then((db) => {
+      if (!db) return false;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(IDB_STORE, mode);
+          fn(tx.objectStore(IDB_STORE));
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+          tx.onabort = () => resolve(false);
+        } catch (err) { resolve(false); }
+      });
+    });
+  }
+
+  function idbPut(rec) { return idbTx('readwrite', (s) => s.put(rec)); }
+  function idbDelete(id) { return idbTx('readwrite', (s) => s.delete(id)); }
+
+  function idbGetAll() {
+    return openIdb().then((db) => {
+      if (!db) return [];
+      return new Promise((resolve) => {
+        try {
+          const req = db.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).getAll();
+          req.onsuccess = () => resolve(req.result || []);
+          req.onerror = () => resolve([]);
+        } catch (err) { resolve([]); }
+      });
+    });
+  }
+
+  let decodeCtx = null;
+  function getDecodeCtx() {
+    // Offline-контекст: декод на старте не создаёт живой AudioContext без жеста.
+    if (!decodeCtx) {
+      const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      decodeCtx = new OAC(1, 1, 44100);
+    }
+    return decodeCtx;
+  }
+
+  async function processSampleBytes(bytes) {
+    const ac = getDecodeCtx();
+    const decoded = await ac.decodeAudioData(bytes.slice(0));
+    const sr = decoded.sampleRate;
+    const len = Math.min(decoded.length, Math.floor(SAMPLE_MAX_S * sr));
+    if (len < 1) throw new Error('empty');
+    const out = ac.createBuffer(decoded.numberOfChannels, len, sr);
+    let peak = 0;
+    for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+      const src = decoded.getChannelData(ch);
+      const dst = out.getChannelData(ch);
+      for (let i = 0; i < len; i++) {
+        dst[i] = src[i];
+        const a = Math.abs(src[i]);
+        if (a > peak) peak = a;
+      }
+    }
+    const scale = peak > 0 ? SAMPLE_PEAK / peak : 1;
+    const fade = Math.min(Math.floor(SAMPLE_FADE_S * sr), len);
+    for (let ch = 0; ch < out.numberOfChannels; ch++) {
+      const d = out.getChannelData(ch);
+      for (let i = 0; i < len; i++) d[i] *= scale;
+      for (let i = 0; i < fade; i++) d[len - 1 - i] *= i / fade;
+    }
+    return out;
+  }
+
+  function bufferPeaks(buf, buckets) {
+    const data = buf.getChannelData(0);
+    const out = [];
+    const step = Math.max(1, Math.floor(data.length / buckets));
+    for (let i = 0; i < buckets; i++) {
+      let max = 0;
+      const end = Math.min(data.length, (i + 1) * step);
+      for (let j = i * step; j < end; j++) {
+        const a = Math.abs(data[j]);
+        if (a > max) max = a;
+      }
+      out.push(max);
+    }
+    return out;
+  }
+
+  function fmtSize(n) {
+    return n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ';
+  }
+
+  function previewKit(kit) {
+    if (muted || !kit.buffer) return;
+    ensureAudio();
+    playKit(kit, 'accent', ctx.currentTime + 0.01, {});
+  }
+
+  function openSamplePicker(target) {
+    sampleTarget = target || null;
+    sampleFileInput.value = '';
+    sampleFileInput.click();
+  }
+
+  async function handleSampleFile(file, target) {
+    if (!file) return;
+    if (file.size > SAMPLE_MAX_BYTES) {
+      showToast('Файл больше 5 МБ — выберите короче', null);
+      return;
+    }
+    if (!/^audio\//.test(file.type) && !/\.(wav|mp3|ogg|m4a|flac)$/i.test(file.name)) {
+      showToast('Нужен аудиофайл (wav, mp3, ogg, m4a, flac)', null);
+      return;
+    }
+    if ((!target || !target.kitId) && kits.length >= KIT_MAX) {
+      showToast('Лимит ' + KIT_MAX + ' китов', null);
+      return;
+    }
+    let bytes;
+    try { bytes = await file.arrayBuffer(); } catch (err) { showToast('Не удалось прочитать файл', null); return; }
+    let buf;
+    try { buf = await processSampleBytes(bytes); } catch (err) { showToast('Битый формат — не удалось декодировать аудио', null); return; }
+    if (target && target.kitId) {
+      const kit = kits.find((k) => k.id === target.kitId);
+      if (!kit) return;
+      kit.accentBuffer = buf;
+      kit.accentBytes = bytes;
+      kit.accentPeaks = bufferPeaks(buf, 48);
+      idbPut({ id: kit.id, name: kit.name, bytes: kit.bytes, accentBytes: bytes, createdAt: kit.createdAt });
+      buildSampleRows();
+      showToast('Акцент-слот: ' + file.name, null);
+      previewKit(kit);
+      return;
+    }
+    const kit = {
+      id: 'k' + (++kitIdSeq) + '-' + Date.now().toString(36),
+      name: file.name.replace(/\.[^.]+$/, '').slice(0, 40) || 'Сэмпл',
+      buffer: buf,
+      accentBuffer: null,
+      bytes,
+      accentBytes: null,
+      createdAt: Date.now(),
+      peaks: bufferPeaks(buf, 48),
+      accentPeaks: null,
+    };
+    kits.push(kit);
+    const saved = await idbPut({ id: kit.id, name: kit.name, bytes, accentBytes: null, createdAt: kit.createdAt });
+    if (!saved) idbFailed = true;
+    if (idbFailed) showToast('IndexedDB недоступен — сэмплы живут до перезагрузки', null);
+    buildSampleRows();
+    refreshVoiceSelects();
+    if (target && target.layer) {
+      target.layer.voice = 'kit:' + kit.id;
+      buildPolyRows();
+      persistPoly();
+    } else if (target && target.voice === 'normal') {
+      setVoice('kit:' + kit.id, false);
+    }
+    previewKit(kit);
+    if (debug) console.log('[sample] loaded', kit.name, buf.duration.toFixed(3), 's');
+  }
+
+  function kitRecord(kit) {
+    return { id: kit.id, name: kit.name, bytes: kit.bytes, accentBytes: kit.accentBytes, createdAt: kit.createdAt };
+  }
+
+  function deleteKit(id) {
+    const i = kits.findIndex((k) => k.id === id);
+    if (i === -1) return;
+    const kit = kits[i];
+    const vid = 'kit:' + id;
+    const layerIds = polyLayers.filter((l) => l.voice === vid).map((l) => l.id);
+    const hadNormal = voice === vid;
+    kits.splice(i, 1);
+    for (const l of polyLayers) {
+      if (l.voice === vid) l.voice = 'click';
+    }
+    if (hadNormal) { voice = 'click'; updateVoiceUI(); persistSound(); }
+    if (layerIds.length) { buildPolyRows(); persistPoly(); }
+    idbDelete(id);
+    buildSampleRows();
+    refreshVoiceSelects();
+    showToast('Кит «' + kit.name + '» удалён' + (layerIds.length ? ' — слои на «Клик»' : ''), () => {
+      kits.push(kit);
+      idbPut(kitRecord(kit));
+      for (const l of polyLayers) {
+        if (layerIds.includes(l.id)) l.voice = vid;
+      }
+      if (hadNormal) { voice = vid; updateVoiceUI(); persistSound(); }
+      buildPolyRows();
+      persistPoly();
+      buildSampleRows();
+      refreshVoiceSelects();
+    });
+  }
+
+  function clearKits() {
+    if (!kits.length) return;
+    const snapshot = kits.slice();
+    const assignments = polyLayers.map((l) => ({ id: l.id, voice: l.voice }));
+    const normalVoice = voice;
+    kits = [];
+    for (const l of polyLayers) {
+      if (kitOf(l.voice)) l.voice = 'click';
+    }
+    if (kitOf(voice)) { voice = 'click'; updateVoiceUI(); persistSound(); }
+    for (const kit of snapshot) idbDelete(kit.id);
+    buildPolyRows();
+    persistPoly();
+    buildSampleRows();
+    refreshVoiceSelects();
+    showToast('Все киты удалены', () => {
+      kits = snapshot;
+      for (const kit of snapshot) idbPut(kitRecord(kit));
+      for (const a of assignments) {
+        const l = polyLayers.find((x) => x.id === a.id);
+        if (l && kitOf(a.voice)) l.voice = a.voice;
+      }
+      if (kitOf(normalVoice)) { voice = normalVoice; updateVoiceUI(); persistSound(); }
+      buildPolyRows();
+      persistPoly();
+      buildSampleRows();
+      refreshVoiceSelects();
+    });
+  }
+
+  function drawWave(cv, kit) {
+    const c = cv.getContext('2d');
+    const w = cv.width;
+    const h = cv.height;
+    c.clearRect(0, 0, w, h);
+    const peaks = kit.peaks || [];
+    const bw = w / Math.max(1, peaks.length);
+    c.fillStyle = '#fbbf24';
+    for (let i = 0; i < peaks.length; i++) {
+      const bh = Math.max(1, peaks[i] * (h - 2));
+      c.fillRect(i * bw, (h - bh) / 2, Math.max(1, bw - 0.5), bh);
+    }
+    if (kit.accentPeaks) {
+      const ap = kit.accentPeaks;
+      const abw = w / ap.length;
+      c.fillStyle = 'rgba(34, 211, 238, 0.85)';
+      for (let i = 0; i < ap.length; i++) {
+        const bh = Math.max(1, ap[i] * (h / 2 - 1));
+        c.fillRect(i * abw, h / 2 - bh / 2, Math.max(1, abw - 0.5), bh);
+      }
+    }
+  }
+
+  function buildSampleRows() {
+    sampleListEl.textContent = '';
+    sampleClearBtn.disabled = kits.length === 0;
+    for (const kit of kits) {
+      const row = document.createElement('div');
+      row.className = 'sample-row';
+      row.innerHTML =
+        '<canvas class="sample-wave" width="96" height="28" aria-hidden="true"></canvas>' +
+        '<div class="sample-info">' +
+          '<span class="sample-name" title="Клик — переименовать">' + escapeHtml(kit.name) + '</span>' +
+          '<span class="sample-meta">' + kit.buffer.duration.toFixed(2) + ' с · ' + fmtSize(kit.bytes.byteLength) +
+            (kit.accentBuffer ? ' · акцент ' + fmtSize(kit.accentBytes.byteLength) : ' · акцент —') + '</span>' +
+        '</div>' +
+        '<button type="button" class="btn-small sample-preview" title="Превью" aria-label="Превью кита ' + escapeHtml(kit.name) + '">▶</button>' +
+        '<button type="button" class="btn-small sample-accent" title="Загрузить акцент-слот">Акцент…</button>' +
+        '<button type="button" class="btn-small sample-del" title="Удалить кит" aria-label="Удалить кит ' + escapeHtml(kit.name) + '">✕</button>';
+      drawWave(row.querySelector('.sample-wave'), kit);
+      const nameEl = row.querySelector('.sample-name');
+      nameEl.addEventListener('click', () => {
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'sample-rename';
+        input.value = kit.name;
+        input.maxLength = 40;
+        input.setAttribute('aria-label', 'Имя кита');
+        nameEl.replaceWith(input);
+        input.focus();
+        input.select();
+        input.addEventListener('blur', () => {
+          kit.name = input.value.trim() || kit.name;
+          idbPut(kitRecord(kit));
+          buildSampleRows();
+          refreshVoiceSelects();
+        });
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') input.blur();
+          if (e.key === 'Escape') { input.value = kit.name; input.blur(); }
+        });
+      });
+      row.querySelector('.sample-preview').addEventListener('click', () => previewKit(kit));
+      row.querySelector('.sample-accent').addEventListener('click', () => openSamplePicker({ kitId: kit.id }));
+      row.querySelector('.sample-del').addEventListener('click', () => deleteKit(kit.id));
+      sampleListEl.appendChild(row);
+    }
+  }
+
+  function refreshVoiceSelects() {
+    voiceCustomSelect.innerHTML = '<option value="">— синт —</option>' +
+      kits.map((kit) => '<option value="kit:' + kit.id + '">' + escapeHtml(kit.name) + '</option>').join('') +
+      '<option value="__load">+ Загрузить…</option>';
+    voiceCustomSelect.value = kitOf(voice) ? voice : '';
+    Array.from(polyLayersEl.children).forEach((row, k) => {
+      const sel = row.querySelector('.poly-voice');
+      const l = polyLayers[k];
+      if (sel && l) sel.innerHTML = voiceOptionsHtml(l.voice);
+    });
+  }
+
+  async function loadKits() {
+    const recs = await idbGetAll();
+    for (const rec of recs) {
+      if (kits.length >= KIT_MAX) break;
+      try {
+        const buf = await processSampleBytes(rec.bytes);
+        const kit = {
+          id: rec.id,
+          name: rec.name || 'Сэмпл',
+          buffer: buf,
+          accentBuffer: null,
+          bytes: rec.bytes,
+          accentBytes: rec.accentBytes || null,
+          createdAt: rec.createdAt || Date.now(),
+          peaks: bufferPeaks(buf, 48),
+          accentPeaks: null,
+        };
+        if (rec.accentBytes) {
+          try {
+            kit.accentBuffer = await processSampleBytes(rec.accentBytes);
+            kit.accentPeaks = bufferPeaks(kit.accentBuffer, 48);
+          } catch (err) { kit.accentBytes = null; }
+        }
+        kits.push(kit);
+      } catch (err) { /* битая запись — пропускаем */ }
+    }
+    let changed = false;
+    for (const l of polyLayers) {
+      if (l.voice.indexOf('kit:') === 0 && !kitOf(l.voice)) { l.voice = 'click'; changed = true; }
+    }
+    if (voice.indexOf('kit:') === 0 && !kitOf(voice)) { voice = 'click'; updateVoiceUI(); persistSound(); changed = true; }
+    buildSampleRows();
+    refreshVoiceSelects();
+    if (changed) { buildPolyRows(); persistPoly(); }
+    if (polyMode) renderPolyMeta();
+  }
+
+  sampleDropEl.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    sampleDropEl.classList.add('drop-hint');
+  });
+  sampleDropEl.addEventListener('dragleave', () => sampleDropEl.classList.remove('drop-hint'));
+  sampleDropEl.addEventListener('drop', (e) => {
+    e.preventDefault();
+    sampleDropEl.classList.remove('drop-hint');
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) handleSampleFile(f, null);
+  });
+  sampleDropEl.addEventListener('click', () => openSamplePicker(null));
+  sampleFileInput.addEventListener('change', () => {
+    const f = sampleFileInput.files && sampleFileInput.files[0];
+    const target = sampleTarget;
+    sampleTarget = null;
+    sampleFileInput.value = '';
+    if (f) handleSampleFile(f, target);
+  });
+  sampleClearBtn.addEventListener('click', clearKits);
+  voiceCustomSelect.addEventListener('change', () => {
+    if (voiceCustomSelect.value === '__load') {
+      voiceCustomSelect.value = kitOf(voice) ? voice : '';
+      openSamplePicker({ voice: 'normal' });
+      return;
+    }
+    setVoice(voiceCustomSelect.value === '' ? 'click' : voiceCustomSelect.value, true);
+  });
+
   if (debug) {
     window.__polyDebug = {
       state: () => ({
         running,
         mode: polyMode,
+        model: polyModel,
         cycleStart: polyCycleStart,
         cycleT: polyCycleT,
         seq: polyCycleSeq,
+        pmBeatIdx,
+        pmWindowIdx,
+        pmWindowBeats,
         now: ctx ? ctx.currentTime : 0,
+        kits: kits.map((kit) => ({ id: kit.id, name: kit.name, ready: Boolean(kit.buffer), accent: Boolean(kit.accentBuffer) })),
         layers: polyLayers.map((l, k) => ({
           id: l.id, k, n: l.n, pendingN: l.pendingN, nextIdx: l.nextIdx, startSeq: l.startSeq,
-          gain: l.gain, mute: l.mute, solo: l.solo, voice: l.voice, target: layerTarget(l),
+          gain: l.gain, mute: l.mute, solo: l.solo, strongOnly: l.strongOnly, voice: l.voice, target: layerTarget(l),
         })),
       vis: polyVis ? {
         cycleStart: polyVis.cycleStart,
         cycleT: polyVis.cycleT,
         coins: polyVis.coins,
+        beatIdx: polyVis.beatIdx,
+        windowBeats: polyVis.windowBeats,
+        effects: polyVis.effects.map((f) => ({ type: f.type, accent: Boolean(f.accent), r0: f.r0, r1: f.r1 })),
         markers: Array.from(polyVis.markers.entries()).map(([id, m]) => ({ id, curJ: m.curJ, prevJ: m.prevJ, trail: m.trail.length })),
       } : null,
       }),
@@ -2037,6 +2768,7 @@ registerProcessor('sync-detector', SyncDetector);
   ownToneSelect.value = String(ownTone);
   updateSyncControls();
   loadPoly();
+  loadKits();
   renderPractice();
   renderAuto();
   setInterval(() => {
