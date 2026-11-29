@@ -1824,10 +1824,13 @@ registerProcessor('sync-detector', SyncDetector);
   function renderPoly() {
     const now = ctx ? ctx.currentTime : 0;
     if (polyQueue.length) {
+      // Прямой проход: при одинаковом timestamp порядок вставки сохраняется —
+      // событие цикла/окна (сброс счётчика) обязано примениться раньше совпадения на старте.
       const due = [];
-      for (let i = polyQueue.length - 1; i >= 0; i--) {
-        if (polyQueue[i].time <= now) due.push(polyQueue.splice(i, 1)[0]);
-      }
+      const rest = [];
+      for (const ev of polyQueue) (ev.time <= now ? due : rest).push(ev);
+      polyQueue.length = 0;
+      for (const ev of rest) polyQueue.push(ev);
       due.sort((a, b) => a.time - b.time);
       for (const ev of due) applyPolyEvent(ev, now);
     }
