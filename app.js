@@ -1508,7 +1508,7 @@ registerProcessor('sync-detector', SyncDetector);
         const j = l.nextIdx;
         const t = polyCycleStart + (j * polyCycleT) / l.n;
         if (t >= horizon) break;
-        schedulePolyClick(k, l, j, t);
+        schedulePolyClick(k, l, j, t, l.strongOnly && !l.accents[j]);
         l.nextIdx++;
       }
     }
