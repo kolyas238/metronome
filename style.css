@@ -577,9 +577,99 @@ body.poly-on #groupings,
 body.poly-on .voice-row { display: none; }
 
 .poly-scene {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.poly-hint {
+  font-size: 0.75rem;
+  color: var(--muted);
+  text-align: center;
+}
+
+.poly-tip {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  padding: 4px 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.72rem;
+  color: var(--text);
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+
+.poly-pick {
+  position: absolute;
+  z-index: 6;
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+
+.poly-pick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 0.75rem;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--lc);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.poly-pick-btn::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--lc);
+  box-shadow: 0 0 6px var(--lc);
+}
+
+.poly-filter {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.poly-fbtn {
+  padding: 3px 7px;
+  font: inherit;
+  font-size: 0.72rem;
+  background: var(--surface);
+  color: var(--muted);
+  border: none;
+  border-right: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.poly-fbtn:last-child { border-right: none; }
+
+.poly-fbtn:hover { color: var(--text); }
+
+.poly-fbtn[aria-pressed="true"] {
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--lc);
+  font-weight: 600;
+}
+
+.poly-silence {
+  flex: 1 1 100%;
+  font-size: 0.72rem;
+  color: var(--accent-strong);
 }
 
 #polyCanvas {
@@ -758,11 +848,6 @@ body.poly-on .voice-row { display: none; }
 .poly-solo[aria-pressed="true"] {
   border-color: var(--accent-strong);
   color: var(--accent-strong);
-}
-
-.poly-strong[aria-pressed="true"] {
-  border-color: var(--lc);
-  color: var(--lc);
 }
 
 .poly-layer.drop-hint {
