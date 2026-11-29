@@ -42,6 +42,7 @@
     },
   };
   const VOICE_ORDER = ['click', 'beep', 'wood', 'cowbell'];
+  const VOICE_NAMES = { click: 'Клик', beep: 'Бип', wood: 'Вудблок', cowbell: 'Ковбелл' };
   const LS_SESSION = 'metronome.practice.session';
   const LS_TOTAL = 'metronome.practice.total';
   const LS_AUTO = 'metronome.auto';
@@ -50,6 +51,16 @@
   const SAVE_EVERY_MS = 5000;
   const UI_EVERY_MS = 500;
   const TOAST_MS = 5000;
+  const LS_POLY = 'metronome.poly';
+  const POLY_COLORS = ['#fbbf24', '#22d3ee', '#e879f9', '#4ade80', '#60a5fa', '#fb923c'];
+  const POLY_TONES = [800, 1000, 1200, 1400, 1600, 1800];
+  const POLY_MAX = 6;
+  const POLY_N_MIN = 2;
+  const POLY_N_MAX = 12;
+  const POLY_COIN_S = 0.005;
+  const POLY_LCM_CAP = 84;
+  const POLY_MOVE_S = 0.1;
+  const POLY_TRAIL_S = 0.3;
 
   const bpmDisplay = document.getElementById('bpmDisplay');
   const pulseRing = document.getElementById('pulseRing');
@@ -92,6 +103,20 @@
   const volSlider = document.getElementById('volSlider');
   const volValue = document.getElementById('volValue');
   const resetSettingsBtn = document.getElementById('resetSettings');
+  const modeNormalBtn = document.getElementById('modeNormal');
+  const modePolyBtn = document.getElementById('modePoly');
+  const polySceneEl = document.getElementById('polyScene');
+  const polyPanelEl = document.getElementById('polyPanel');
+  const polyCanvas = document.getElementById('polyCanvas');
+  const polyCtx2d = polyCanvas.getContext('2d');
+  const polyLegendEl = document.getElementById('polyLegend');
+  const polyCoinEl = document.getElementById('polyCoin');
+  const polyCycleInfoEl = document.getElementById('polyCycleInfo');
+  const polyLayersEl = document.getElementById('polyLayers');
+  const polyAddBtn = document.getElementById('polyAdd');
+  const polyLcmToggle = document.getElementById('polyLcm');
+  const polyTrailsToggle = document.getElementById('polyTrails');
+  const polyResetBtn = document.getElementById('polyReset');
 
   let bpm = 120;
   let beatsPerMeasure = 4;
@@ -130,6 +155,20 @@
   let autoSegmentStart = null;
   let autoCapReached = false;
 
+  let polyMode = false;
+  let polyLayers = [];
+  let polyLcmOn = false;
+  let polyTrailsOn = true;
+  let polyIdSeq = 0;
+  let polyCycleStart = 0;
+  let polyCycleT = 2;
+  let polyCycleSeq = 0;
+  let polyRafId = null;
+  let polyVis = null;
+  let polySize = { w: 300, dpr: 1 };
+  const polyQueue = [];
+  const polyScheduled = [];
+
   const WORKER_SOURCE =
     'let id=null;onmessage=function(e){if(e.data==="start"){if(id===null){id=setInterval(function(){postMessage("tick")},' +
     TICK_MS +
@@ -156,7 +195,8 @@
     return noiseBuffer;
   }
 
-  function playVoice(id, kind, time) {
+  function playVoice(id, kind, time, opts) {
+    const o = opts || {};
     let v = VOICES[id] || VOICES.click;
     let p = v[kind] || v.beat;
     if (syncMode !== 'off') {
@@ -164,13 +204,16 @@
       id = 'click';
       v = { attack: 0.002 };
       p = { f: syncMode === 'host' ? HOST_SYNC_F : ownTone, gain: kind === 'accent' ? 0.7 : 0.35, dur: 0.05 };
+    } else if (o.f) {
+      p = { f: o.f, gain: p.gain, dur: p.dur };
     }
+    const dest = o.dest || master;
     const stopAt = time + p.dur + 0.02;
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0, time);
     gain.gain.linearRampToValueAtTime(p.gain, time + v.attack);
     gain.gain.exponentialRampToValueAtTime(0.0001, time + p.dur);
-    gain.connect(master);
+    gain.connect(dest);
     const sources = [];
     const nodes = [gain];
 
@@ -219,7 +262,7 @@
         ng.gain.exponentialRampToValueAtTime(0.0001, time + 0.025);
         noise.connect(bp);
         bp.connect(ng);
-        ng.connect(master);
+        ng.connect(dest);
         noise.start(time);
         noise.stop(time + 0.03);
         sources.push(noise);
@@ -227,7 +270,7 @@
       }
     }
 
-    const rec = { sources, gain, nodes };
+    const rec = { sources, gain, nodes, layerId: o.layerId || null };
     activeClicks.push(rec);
     sources[0].onended = () => {
       for (const n of nodes) n.disconnect();
@@ -266,6 +309,11 @@
       return;
     }
     const horizon = now + (document.hidden && !worker ? LOOKAHEAD_HIDDEN_S : LOOKAHEAD_S);
+    if (polyMode) {
+      schedulePoly(horizon);
+      autoTick();
+      return;
+    }
     while (nextNoteTime < horizon) {
       scheduleClick(nextBeat, nextNoteTime);
       nextNoteTime += 60 / bpm;
@@ -328,13 +376,35 @@
     if (running) return;
     running = true;
     timerOnPlay();
-    nextBeat = 0;
     visualQueue.length = 0;
-    nextNoteTime = ctx.currentTime + 0.06;
+    if (polyMode) {
+      startPolyGrid();
+    } else {
+      nextBeat = 0;
+      nextNoteTime = ctx.currentTime + 0.06;
+      startTimer();
+      scheduler();
+      requestAnimationFrame(visualLoop);
+    }
+    updateTransport();
+  }
+
+  function startPolyGrid() {
+    polyCycleStart = ctx.currentTime + 0.06;
+    polyCycleT = beatsPerMeasure * 60 / bpm;
+    polyCycleSeq = 0;
+    polyScheduled.length = 0;
+    polyQueue.length = 0;
+    for (const l of polyLayers) {
+      if (l.pendingN !== null) { l.n = l.pendingN; l.pendingN = null; }
+      l.nextIdx = 0;
+      l.startSeq = 0;
+    }
+    resetPolyVis();
+    polyQueue.push({ kind: 'cycle', time: polyCycleStart, T: polyCycleT, seq: 0 });
     startTimer();
     scheduler();
-    requestAnimationFrame(visualLoop);
-    updateTransport();
+    startPolyLoop();
   }
 
   function cancelPendingClicks() {
@@ -361,6 +431,9 @@
     cancelPendingClicks();
     for (const d of dots) d.classList.remove('active');
     pulseRing.classList.remove('pulse', 'pulse-accent');
+    if (polyMode && polyVis) {
+      for (const m of polyVis.markers.values()) m.trail.length = 0;
+    }
     updateTransport();
   }
 
@@ -380,6 +453,7 @@
     slider.value = String(bpm);
     bpmDisplay.textContent = String(bpm);
     if (writeField) numberField.value = String(bpm);
+    if (polyMode) renderPolyMeta();
   }
 
   function followLocked() {
@@ -648,6 +722,7 @@
     persistAuto();
     renderAuto();
     persistSound();
+    if (polyMode) renderPolyMeta();
     showToast('Настройки сброшены', null);
   }
 
@@ -918,6 +993,10 @@ registerProcessor('sync-detector', SyncDetector);
   }
 
   function startHost() {
+    if (polyMode) {
+      exitPoly();
+      showToast('Полиритм выключен — синхронизация', null);
+    }
     stopSync(true);
     syncMode = 'host';
     setSyncStatus('ведущий: 1000 Гц', 'good');
@@ -925,6 +1004,10 @@ registerProcessor('sync-detector', SyncDetector);
   }
 
   async function startFollow() {
+    if (polyMode) {
+      exitPoly();
+      showToast('Полиритм выключен — синхронизация', null);
+    }
     stopSync(true);
     syncMode = 'follow';
     setSyncStatus('слушаю…', 'warn');
@@ -1086,6 +1169,7 @@ registerProcessor('sync-detector', SyncDetector);
     }
     buildBeats();
     updateGroupings();
+    if (polyMode) renderPolyMeta();
   });
 
   accentPreset.addEventListener('change', () => applyAccentPreset(accentPreset.value));
@@ -1185,6 +1269,755 @@ registerProcessor('sync-detector', SyncDetector);
     if (!document.hidden && running) scheduler();
   });
 
+  // --- Полиритм: слои-многоугольники на общем цикле T = beatsPerMeasure * 60 / bpm ---
+
+  function makePolyLayer(n, opts) {
+    const o = opts || {};
+    const nn = Math.round(clampNum(n, POLY_N_MIN, POLY_N_MAX, 4));
+    const src = Array.isArray(o.accents) && o.accents.length ? o.accents : null;
+    return {
+      id: ++polyIdSeq,
+      n: nn,
+      pendingN: null,
+      voice: VOICES[o.voice] ? o.voice : 'click',
+      gain: Math.round(clampNum(o.gain, 0, 100, 80)),
+      mute: Boolean(o.mute),
+      solo: Boolean(o.solo),
+      accents: Array.from({ length: nn }, (_, i) => (src ? Boolean(src[i]) : i === 0)),
+      nextIdx: 0,
+      startSeq: 0,
+      gainNode: null,
+    };
+  }
+
+  function defaultPolyLayers() {
+    return [makePolyLayer(4), makePolyLayer(3)];
+  }
+
+  function loadPoly() {
+    let enabled = false;
+    try {
+      const raw = JSON.parse(localStorage.getItem(LS_POLY) || '{}');
+      polyLcmOn = Boolean(raw.lcm);
+      polyTrailsOn = raw.trails !== false;
+      const arr = Array.isArray(raw.layers) ? raw.layers.slice(0, POLY_MAX) : [];
+      polyLayers = arr.map((l) => makePolyLayer(l && l.n, l || {}));
+      enabled = Boolean(raw.enabled);
+    } catch (err) { /* останутся дефолты */ }
+    if (!polyLayers.length) polyLayers = defaultPolyLayers();
+    polyLcmToggle.checked = polyLcmOn;
+    polyTrailsToggle.checked = polyTrailsOn;
+    if (enabled) enterPoly();
+  }
+
+  function persistPoly() {
+    lsSet(LS_POLY, JSON.stringify({
+      enabled: polyMode,
+      lcm: polyLcmOn,
+      trails: polyTrailsOn,
+      layers: polyLayers.map((l) => {
+        const n = l.pendingN === null ? l.n : l.pendingN;
+        return {
+          n,
+          voice: l.voice,
+          gain: l.gain,
+          mute: l.mute,
+          solo: l.solo,
+          accents: Array.from({ length: n }, (_, i) => Boolean(l.accents[i])),
+        };
+      }),
+    }));
+  }
+
+  function enterPoly() {
+    if (polyMode) return;
+    if (syncMode !== 'off') {
+      showToast('Полиритм недоступен при синхронизации — сначала «Стоп синхронизации»', null);
+      return;
+    }
+    if (running) stop();
+    polyMode = true;
+    document.body.classList.add('poly-on');
+    modeNormalBtn.setAttribute('aria-pressed', 'false');
+    modePolyBtn.setAttribute('aria-pressed', 'true');
+    polySceneEl.hidden = false;
+    polyPanelEl.hidden = false;
+    buildPolyRows();
+    renderPolyMeta();
+    resetPolyVis();
+    sizePolyCanvas();
+    startPolyLoop();
+    persistPoly();
+  }
+
+  function exitPoly() {
+    if (!polyMode) return;
+    if (running) stop();
+    polyMode = false;
+    document.body.classList.remove('poly-on');
+    modeNormalBtn.setAttribute('aria-pressed', 'true');
+    modePolyBtn.setAttribute('aria-pressed', 'false');
+    polySceneEl.hidden = true;
+    polyPanelEl.hidden = true;
+    stopPolyLoop();
+    for (const l of polyLayers) {
+      if (l.gainNode) { l.gainNode.disconnect(); l.gainNode = null; }
+    }
+    polyQueue.length = 0;
+    polyScheduled.length = 0;
+    persistPoly();
+  }
+
+  function layerTarget(l) {
+    const anySolo = polyLayers.some((x) => x.solo);
+    return l.mute || (anySolo && !l.solo) ? 0 : l.gain / 100;
+  }
+
+  function ensureLayerGain(l) {
+    if (!l.gainNode) {
+      l.gainNode = ctx.createGain();
+      l.gainNode.gain.value = layerTarget(l);
+      l.gainNode.connect(master);
+    }
+    return l.gainNode;
+  }
+
+  function applyLayerGains() {
+    if (!ctx) return;
+    for (const l of polyLayers) {
+      if (l.gainNode) l.gainNode.gain.setTargetAtTime(layerTarget(l), ctx.currentTime, 0.02);
+    }
+  }
+
+  function schedulePoly(horizon) {
+    const now = ctx.currentTime;
+    // В фоне rAF не работает: устаревшие визуальные события гасим, цикл-события применяем сразу.
+    for (let i = polyQueue.length - 1; i >= 0; i--) {
+      if (polyQueue[i].time < now - 0.1) {
+        const ev = polyQueue.splice(i, 1)[0];
+        if (ev.kind === 'cycle') applyPolyEvent(ev, now);
+      }
+    }
+    while (polyCycleStart + polyCycleT <= horizon) {
+      drainPolyCycle(horizon);
+      polyCycleStart += polyCycleT;
+      polyCycleT = beatsPerMeasure * 60 / bpm;
+      polyCycleSeq++;
+      polyScheduled.length = 0;
+      for (const l of polyLayers) {
+        if (l.pendingN !== null) { l.n = l.pendingN; l.pendingN = null; }
+        l.nextIdx = 0;
+      }
+      polyQueue.push({ kind: 'cycle', time: polyCycleStart, T: polyCycleT, seq: polyCycleSeq });
+      if (debug) console.log('[poly] cycle', polyCycleSeq, 'T', polyCycleT.toFixed(3));
+    }
+    drainPolyCycle(horizon);
+  }
+
+  function drainPolyCycle(horizon) {
+    for (let k = 0; k < polyLayers.length; k++) {
+      const l = polyLayers[k];
+      if (l.startSeq > polyCycleSeq) continue;
+      while (l.nextIdx < l.n) {
+        const j = l.nextIdx;
+        const t = polyCycleStart + (j * polyCycleT) / l.n;
+        if (t >= horizon) break;
+        schedulePolyClick(k, l, j, t);
+        l.nextIdx++;
+      }
+    }
+  }
+
+  function schedulePolyClick(k, l, j, t) {
+    const accent = Boolean(l.accents[j]);
+    const tone = POLY_TONES[k % POLY_TONES.length];
+    playVoice(l.voice, accent ? 'accent' : 'beat', t, {
+      f: accent ? tone * 1.5 : tone,
+      dest: ensureLayerGain(l),
+      layerId: l.id,
+    });
+    polyQueue.push({ kind: 'click', layerId: l.id, k, j, n: l.n, time: t, accent });
+    for (const s of polyScheduled) {
+      if (s.layerId === l.id) continue;
+      if (Math.abs(s.time - t) <= POLY_COIN_S) {
+        const frac = (t - polyCycleStart) / polyCycleT;
+        polyQueue.push({ kind: 'coin', time: t, frac, ids: [s.layerId, l.id] });
+        if (debug) console.log('[poly] coincidence cycle', polyCycleSeq, 'layers', s.k + 1, k + 1, 't', t.toFixed(4));
+      }
+    }
+    polyScheduled.push({ layerId: l.id, k, j, time: t });
+    if (debug) console.log('[poly] click layer', k + 1, 'j', j, 't', t.toFixed(4), accent ? 'accent' : 'beat');
+  }
+
+  function restartPolyGrid() {
+    if (!ctx) return;
+    cancelPendingClicks();
+    polyCycleStart = ctx.currentTime + 0.06;
+    polyCycleT = beatsPerMeasure * 60 / bpm;
+    polyCycleSeq++;
+    polyScheduled.length = 0;
+    polyQueue.length = 0;
+    for (const l of polyLayers) {
+      if (l.pendingN !== null) { l.n = l.pendingN; l.pendingN = null; }
+      l.nextIdx = 0;
+      l.startSeq = polyCycleSeq;
+    }
+    resetPolyVis();
+    polyQueue.push({ kind: 'cycle', time: polyCycleStart, T: polyCycleT, seq: polyCycleSeq });
+    scheduler();
+  }
+
+  function addPolyLayer() {
+    if (polyLayers.length >= POLY_MAX) {
+      showToast('Максимум ' + POLY_MAX + ' слоёв', null);
+      return;
+    }
+    const l = makePolyLayer(polyLayers.length === 0 ? 4 : 3);
+    l.startSeq = running ? polyCycleSeq + 1 : 0;
+    polyLayers.push(l);
+    buildPolyRows();
+    renderPolyMeta();
+    persistPoly();
+  }
+
+  function removePolyLayer(id) {
+    const i = polyLayers.findIndex((l) => l.id === id);
+    if (i === -1) return;
+    const l = polyLayers[i];
+    polyLayers.splice(i, 1);
+    if (ctx) {
+      const now = ctx.currentTime;
+      for (let j = activeClicks.length - 1; j >= 0; j--) {
+        const rec = activeClicks[j];
+        if (rec.layerId !== id) continue;
+        try {
+          rec.gain.gain.cancelScheduledValues(now);
+          rec.gain.gain.setTargetAtTime(0, now, 0.005);
+        } catch (err) { /* узел уже остановлен */ }
+        for (const s of rec.sources) {
+          try { s.stop(now + 0.03); } catch (err) { /* источник уже остановлен */ }
+        }
+        activeClicks.splice(j, 1);
+      }
+    }
+    if (l.gainNode) { l.gainNode.disconnect(); l.gainNode = null; }
+    for (let j = polyQueue.length - 1; j >= 0; j--) {
+      if (polyQueue[j].layerId === id) polyQueue.splice(j, 1);
+    }
+    for (let j = polyScheduled.length - 1; j >= 0; j--) {
+      if (polyScheduled[j].layerId === id) polyScheduled.splice(j, 1);
+    }
+    if (polyVis) polyVis.markers.delete(id);
+    buildPolyRows();
+    renderPolyMeta();
+    persistPoly();
+  }
+
+  function setLayerN(l, value) {
+    const n = Math.round(clampNum(value, POLY_N_MIN, POLY_N_MAX, l.n));
+    const cur = l.pendingN === null ? l.n : l.pendingN;
+    if (n === cur) return;
+    // Новое число долей вступает со следующего цикла — без дыр и двойных ударов.
+    l.pendingN = n === l.n ? null : n;
+    l.accents = Array.from({ length: n }, (_, j) => Boolean(l.accents[j]));
+    buildPolyRows();
+    renderPolyMeta();
+    persistPoly();
+  }
+
+  function applyPolyPreset(a, b) {
+    polyLayers = [makePolyLayer(a), makePolyLayer(b)];
+    if (running) restartPolyGrid();
+    else resetPolyVis();
+    buildPolyRows();
+    renderPolyMeta();
+    persistPoly();
+  }
+
+  function resetPolyConfig() {
+    polyLayers = defaultPolyLayers();
+    polyLcmOn = false;
+    polyTrailsOn = true;
+    polyLcmToggle.checked = false;
+    polyTrailsToggle.checked = true;
+    if (running) restartPolyGrid();
+    else resetPolyVis();
+    buildPolyRows();
+    renderPolyMeta();
+    persistPoly();
+    showToast('Полиритм сброшен', null);
+  }
+
+  function gcd(a, b) {
+    while (b) { const t = a % b; a = b; b = t; }
+    return a;
+  }
+
+  function polyLcm() {
+    let m = 1;
+    for (const l of polyLayers) {
+      const n = l.pendingN === null ? l.n : l.pendingN;
+      m = (m / gcd(m, n)) * n;
+    }
+    return m;
+  }
+
+  function accentPresetOf(accents) {
+    if (accents.every(Boolean)) return 'all';
+    if (accents.every((a) => !a)) return 'none';
+    if (accents[0] && accents.slice(1).every((a) => !a)) return 'first';
+    return 'custom';
+  }
+
+  function buildPolyRows() {
+    polyLayersEl.textContent = '';
+    polyLegendEl.textContent = '';
+    polyAddBtn.disabled = polyLayers.length >= POLY_MAX;
+    polyLayers.forEach((l, k) => {
+      const color = POLY_COLORS[k % POLY_COLORS.length];
+      const n = l.pendingN === null ? l.n : l.pendingN;
+      const row = document.createElement('div');
+      row.className = 'poly-layer';
+      row.style.setProperty('--lc', color);
+      row.dataset.id = String(l.id);
+      row.innerHTML =
+        '<div class="poly-top">' +
+          '<span class="poly-chip"></span>' +
+          '<div class="poly-stepper">' +
+            '<button type="button" class="poly-step" data-d="-1" aria-label="Слой ' + (k + 1) + ': меньше долей">−</button>' +
+            '<span class="poly-n">' + n + '</span>' +
+            '<button type="button" class="poly-step" data-d="1" aria-label="Слой ' + (k + 1) + ': больше долей">+</button>' +
+          '</div>' +
+          '<span class="poly-implied"></span>' +
+          '<select class="poly-voice" aria-label="Тембр слоя ' + (k + 1) + '">' +
+            VOICE_ORDER.map((v) => '<option value="' + v + '"' + (v === l.voice ? ' selected' : '') + '>' + VOICE_NAMES[v] + '</option>').join('') +
+          '</select>' +
+          '<button type="button" class="poly-toggle poly-mute" aria-pressed="' + l.mute + '" aria-label="Mute слоя ' + (k + 1) + '" title="Mute слоя">M</button>' +
+          '<button type="button" class="poly-toggle poly-solo" aria-pressed="' + l.solo + '" aria-label="Solo слоя ' + (k + 1) + '" title="Solo слоя">S</button>' +
+          '<button type="button" class="poly-del" aria-label="Удалить слой ' + (k + 1) + '" title="Удалить слой">✕</button>' +
+        '</div>' +
+        '<div class="poly-bottom">' +
+          '<input type="range" class="poly-gain" min="0" max="100" step="1" value="' + l.gain + '" aria-label="Громкость слоя ' + (k + 1) + '">' +
+          '<select class="poly-apreset" aria-label="Пресет акцентов слоя ' + (k + 1) + '">' +
+            '<option value="first">Первая</option>' +
+            '<option value="all">Все</option>' +
+            '<option value="none">Без</option>' +
+            '<option value="custom">Свой</option>' +
+          '</select>' +
+          '<div class="poly-beats" role="group" aria-label="Акценты слоя ' + (k + 1) + '"></div>' +
+        '</div>';
+      row.querySelector('.poly-apreset').value = accentPresetOf(l.accents);
+
+      row.querySelectorAll('.poly-step').forEach((b) => {
+        b.addEventListener('click', () => {
+          const cur = l.pendingN === null ? l.n : l.pendingN;
+          setLayerN(l, cur + Number(b.dataset.d));
+        });
+      });
+
+      const voiceSel = row.querySelector('.poly-voice');
+      voiceSel.addEventListener('change', () => {
+        l.voice = VOICES[voiceSel.value] ? voiceSel.value : 'click';
+        persistPoly();
+        if (!muted) {
+          ensureAudio();
+          const tone = POLY_TONES[k % POLY_TONES.length];
+          playVoice(l.voice, 'accent', ctx.currentTime + 0.01, { f: tone * 1.5, dest: ensureLayerGain(l), layerId: l.id });
+        }
+      });
+
+      const gainEl = row.querySelector('.poly-gain');
+      gainEl.addEventListener('input', () => {
+        l.gain = Math.round(clampNum(gainEl.value, 0, 100, l.gain));
+        applyLayerGains();
+        persistPoly();
+      });
+
+      const muteEl = row.querySelector('.poly-mute');
+      muteEl.addEventListener('click', () => {
+        l.mute = !l.mute;
+        muteEl.setAttribute('aria-pressed', String(l.mute));
+        applyLayerGains();
+        persistPoly();
+      });
+
+      const soloEl = row.querySelector('.poly-solo');
+      soloEl.addEventListener('click', () => {
+        l.solo = !l.solo;
+        soloEl.setAttribute('aria-pressed', String(l.solo));
+        applyLayerGains();
+        persistPoly();
+      });
+
+      row.querySelector('.poly-del').addEventListener('click', () => removePolyLayer(l.id));
+
+      const apreset = row.querySelector('.poly-apreset');
+      apreset.addEventListener('change', () => {
+        if (apreset.value === 'custom') return;
+        const nn = l.pendingN === null ? l.n : l.pendingN;
+        l.accents = Array.from({ length: nn }, (_, j) => apreset.value === 'all' || (apreset.value === 'first' && j === 0));
+        Array.from(row.querySelector('.poly-beats').children).forEach((d, j) => {
+          d.classList.toggle('accent', l.accents[j]);
+          d.setAttribute('aria-pressed', String(l.accents[j]));
+        });
+        persistPoly();
+      });
+
+      const beatsBox = row.querySelector('.poly-beats');
+      for (let j = 0; j < n; j++) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'poly-beat' + (l.accents[j] ? ' accent' : '');
+        b.setAttribute('aria-pressed', String(Boolean(l.accents[j])));
+        b.setAttribute('aria-label', 'Слой ' + (k + 1) + ', доля ' + (j + 1));
+        b.addEventListener('click', () => {
+          l.accents[j] = !l.accents[j];
+          b.classList.toggle('accent', l.accents[j]);
+          b.setAttribute('aria-pressed', String(l.accents[j]));
+          apreset.value = 'custom';
+          persistPoly();
+        });
+        beatsBox.appendChild(b);
+      }
+      polyLayersEl.appendChild(row);
+
+      const li = document.createElement('span');
+      li.className = 'poly-legend-item';
+      li.dataset.id = String(l.id);
+      li.style.setProperty('--lc', color);
+      li.innerHTML = '<i></i><b>' + n + '</b>';
+      polyLegendEl.appendChild(li);
+    });
+  }
+
+  function renderPolyMeta() {
+    const T = beatsPerMeasure * 60 / bpm;
+    const rows = polyLayersEl.children;
+    const legend = polyLegendEl.children;
+    polyLayers.forEach((l, k) => {
+      const n = l.pendingN === null ? l.n : l.pendingN;
+      const implied = Math.round(((n * 60) / T) * 10) / 10;
+      if (rows[k]) rows[k].querySelector('.poly-implied').textContent = implied + ' BPM';
+      if (legend[k]) legend[k].querySelector('b').textContent = String(n);
+    });
+    const m = polyLcm();
+    polyCycleInfoEl.textContent = 'цикл ' + T.toFixed(2) + ' с' +
+      (polyLcmOn ? ' · LCM ' + m + (m > POLY_LCM_CAP ? ' (сетка скрыта)' : '') : '');
+  }
+
+  function sizePolyCanvas() {
+    const w = polyCanvas.clientWidth || 300;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    polyCanvas.width = Math.round(w * dpr);
+    polyCanvas.height = Math.round(w * dpr);
+    polySize = { w, dpr };
+  }
+
+  function resetPolyVis() {
+    polyVis = {
+      cycleStart: 0,
+      cycleT: beatsPerMeasure * 60 / bpm,
+      seq: -1,
+      flashT: -1,
+      coins: 0,
+      markers: new Map(),
+      effects: [],
+    };
+    for (const l of polyLayers) {
+      polyVis.markers.set(l.id, { curJ: 0, prevJ: 0, moveT: -1, trail: [], n: l.n });
+    }
+    polyCoinEl.textContent = 'Совпадений за цикл: 0';
+  }
+
+  function startPolyLoop() {
+    if (polyRafId !== null) return;
+    const loop = () => {
+      polyRafId = null;
+      if (!polyMode) return;
+      renderPoly();
+      polyRafId = requestAnimationFrame(loop);
+    };
+    polyRafId = requestAnimationFrame(loop);
+  }
+
+  function stopPolyLoop() {
+    if (polyRafId !== null) {
+      cancelAnimationFrame(polyRafId);
+      polyRafId = null;
+    }
+  }
+
+  function polyGeom() {
+    const w = polySize.w;
+    const cx = w / 2;
+    const cy = w / 2;
+    const ringR = w / 2 - 5;
+    const maxR = ringR - 16;
+    const minR = maxR * 0.34;
+    const count = polyLayers.length;
+    const radii = polyLayers.map((_, k) => (count > 1 ? maxR - ((maxR - minR) * k) / (count - 1) : maxR));
+    return { cx, cy, ringR, maxR, minR, radii };
+  }
+
+  function vertexPos(g, k, j, n) {
+    const a = -Math.PI / 2 + (Math.PI * 2 * j) / n;
+    const r = g.radii[k] !== undefined ? g.radii[k] : g.maxR * 0.6;
+    return { x: g.cx + r * Math.cos(a), y: g.cy + r * Math.sin(a), a };
+  }
+
+  function hexToRgba(hex, alpha) {
+    const r = parseInt(hex.slice(1, 3), 16);
+    const gg = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    return 'rgba(' + r + ', ' + gg + ', ' + b + ', ' + Math.max(0, Math.min(1, alpha)).toFixed(3) + ')';
+  }
+
+  function applyPolyEvent(ev, now) {
+    if (!polyVis) return;
+    if (ev.kind === 'cycle') {
+      polyVis.cycleStart = ev.time;
+      polyVis.cycleT = ev.T;
+      polyVis.seq = ev.seq;
+      polyVis.coins = 0;
+      polyVis.flashT = ev.time;
+      polyCoinEl.textContent = 'Совпадений за цикл: 0';
+      return;
+    }
+    if (ev.kind === 'click') {
+      let m = polyVis.markers.get(ev.layerId);
+      if (!m) {
+        m = { curJ: ev.j, prevJ: ev.j, moveT: ev.time, trail: [], n: ev.n };
+        polyVis.markers.set(ev.layerId, m);
+      } else {
+        m.prevJ = m.curJ;
+        m.curJ = ev.j;
+        m.moveT = ev.time;
+        m.n = ev.n;
+      }
+      const k = polyLayers.findIndex((l) => l.id === ev.layerId);
+      if (k !== -1) {
+        const p = vertexPos(polyGeom(), k, ev.j, ev.n);
+        polyVis.effects.push({ type: 'pulse', x: p.x, y: p.y, t0: ev.time, color: POLY_COLORS[k % POLY_COLORS.length], accent: ev.accent });
+      }
+      const li = polyLegendEl.querySelector('[data-id="' + ev.layerId + '"]');
+      if (li) {
+        li.classList.remove('pulse');
+        void li.offsetWidth;
+        li.classList.add('pulse');
+      }
+      return;
+    }
+    if (ev.kind === 'coin') {
+      polyVis.coins++;
+      polyCoinEl.textContent = 'Совпадений за цикл: ' + polyVis.coins;
+      const g = polyGeom();
+      const a = -Math.PI / 2 + Math.PI * 2 * ev.frac;
+      const rs = ev.ids
+        .map((id) => polyLayers.findIndex((l) => l.id === id))
+        .filter((k) => k !== -1)
+        .map((k) => g.radii[k]);
+      const r = rs.length ? rs.reduce((s, v) => s + v, 0) / rs.length : g.maxR * 0.65;
+      polyVis.effects.push({ type: 'coin', x: g.cx + r * Math.cos(a), y: g.cy + r * Math.sin(a), t0: ev.time });
+    }
+  }
+
+  function renderPoly() {
+    const now = ctx ? ctx.currentTime : 0;
+    if (polyQueue.length) {
+      const due = [];
+      for (let i = polyQueue.length - 1; i >= 0; i--) {
+        if (polyQueue[i].time <= now) due.push(polyQueue.splice(i, 1)[0]);
+      }
+      due.sort((a, b) => a.time - b.time);
+      for (const ev of due) applyPolyEvent(ev, now);
+    }
+    drawPoly(now);
+  }
+
+  function drawPoly(now) {
+    const c = polyCtx2d;
+    const w = polySize.w;
+    c.setTransform(polySize.dpr, 0, 0, polySize.dpr, 0, 0);
+    c.clearRect(0, 0, w, w);
+    const g = polyGeom();
+    c.lineWidth = 3;
+    c.strokeStyle = 'rgba(139, 148, 167, 0.16)';
+    c.beginPath();
+    c.arc(g.cx, g.cy, g.ringR, 0, Math.PI * 2);
+    c.stroke();
+    if (running && polyVis && polyVis.cycleT > 0) {
+      const p = Math.min(1, Math.max(0, (now - polyVis.cycleStart) / polyVis.cycleT));
+      if (p > 0) {
+        c.strokeStyle = 'rgba(56, 189, 248, 0.6)';
+        c.beginPath();
+        c.arc(g.cx, g.cy, g.ringR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * p);
+        c.stroke();
+      }
+    }
+    if (polyVis && polyVis.flashT >= 0) {
+      const age = now - polyVis.flashT;
+      if (age >= 0 && age < 0.3) {
+        c.strokeStyle = 'rgba(251, 191, 36, ' + ((1 - age / 0.3) * 0.6).toFixed(3) + ')';
+        c.lineWidth = 4;
+        c.beginPath();
+        c.arc(g.cx, g.cy, g.ringR, 0, Math.PI * 2);
+        c.stroke();
+      }
+    }
+    if (polyLcmOn) {
+      const m = polyLcm();
+      if (m <= POLY_LCM_CAP) {
+        c.fillStyle = 'rgba(139, 148, 167, 0.3)';
+        for (let i = 0; i < m; i++) {
+          const a = -Math.PI / 2 + (Math.PI * 2 * i) / m;
+          c.beginPath();
+          c.arc(g.cx + (g.ringR - 8) * Math.cos(a), g.cy + (g.ringR - 8) * Math.sin(a), 1.5, 0, Math.PI * 2);
+          c.fill();
+        }
+      }
+    }
+    polyLayers.forEach((l, k) => {
+      const color = POLY_COLORS[k % POLY_COLORS.length];
+      const n = l.n;
+      c.lineWidth = 1.5;
+      c.strokeStyle = hexToRgba(color, 0.22);
+      c.beginPath();
+      for (let j = 0; j < n; j++) {
+        const p = vertexPos(g, k, j, n);
+        if (j === 0) c.moveTo(p.x, p.y);
+        else c.lineTo(p.x, p.y);
+      }
+      c.closePath();
+      c.stroke();
+      for (let j = 0; j < n; j++) {
+        const p = vertexPos(g, k, j, n);
+        c.fillStyle = hexToRgba(color, j === 0 ? 0.95 : 0.5);
+        c.beginPath();
+        c.arc(p.x, p.y, j === 0 ? 4 : 2.5, 0, Math.PI * 2);
+        c.fill();
+      }
+      const m = polyVis ? polyVis.markers.get(l.id) : null;
+      if (!m) return;
+      const mn = m.n || n;
+      const p = m.moveT < 0 ? 1 : Math.min(1, Math.max(0, (now - m.moveT) / POLY_MOVE_S));
+      const e = 1 - Math.pow(1 - p, 3);
+      const from = vertexPos(g, k, m.prevJ, mn);
+      const to = vertexPos(g, k, m.curJ, mn);
+      const x = from.x + (to.x - from.x) * e;
+      const y = from.y + (to.y - from.y) * e;
+      if (running && polyTrailsOn) {
+        m.trail.push({ x, y, t: now });
+        if (m.trail.length > 60) m.trail.shift();
+      }
+      while (m.trail.length && now - m.trail[0].t > POLY_TRAIL_S) m.trail.shift();
+      if (m.trail.length > 1) {
+        c.lineWidth = 2.5;
+        c.lineCap = 'round';
+        for (let i = 1; i < m.trail.length; i++) {
+          const a = m.trail[i - 1];
+          const b = m.trail[i];
+          const alpha = (1 - (now - b.t) / POLY_TRAIL_S) * 0.45;
+          if (alpha <= 0) continue;
+          c.strokeStyle = hexToRgba(color, alpha);
+          c.beginPath();
+          c.moveTo(a.x, a.y);
+          c.lineTo(b.x, b.y);
+          c.stroke();
+        }
+      }
+      c.shadowColor = color;
+      c.shadowBlur = 12;
+      c.fillStyle = color;
+      c.beginPath();
+      c.arc(x, y, m.curJ === 0 ? 7 : 5.5, 0, Math.PI * 2);
+      c.fill();
+      c.shadowBlur = 0;
+    });
+    if (polyVis) {
+      const fx = polyVis.effects;
+      for (let i = fx.length - 1; i >= 0; i--) {
+        const f = fx[i];
+        const age = now - f.t0;
+        if (f.type === 'pulse') {
+          const dur = f.accent ? 0.32 : 0.25;
+          if (age < 0 || age >= dur) { fx.splice(i, 1); continue; }
+          const p = age / dur;
+          c.lineWidth = 2;
+          c.strokeStyle = hexToRgba(f.color, (1 - p) * 0.7);
+          c.beginPath();
+          c.arc(f.x, f.y, 5 + 26 * p, 0, Math.PI * 2);
+          c.stroke();
+        } else if (f.type === 'coin') {
+          const dur = 0.5;
+          if (age < 0 || age >= dur) { fx.splice(i, 1); continue; }
+          const p = age / dur;
+          c.lineWidth = 2.5;
+          c.strokeStyle = 'rgba(230, 235, 242, ' + ((1 - p) * 0.9).toFixed(3) + ')';
+          c.beginPath();
+          c.arc(f.x, f.y, 6 + 40 * p, 0, Math.PI * 2);
+          c.stroke();
+          c.fillStyle = 'rgba(251, 191, 36, ' + ((1 - p) * 0.9).toFixed(3) + ')';
+          for (let q = 0; q < 10; q++) {
+            const a = (Math.PI * 2 * q) / 10 + f.t0;
+            const d = 8 + 44 * p;
+            c.beginPath();
+            c.arc(f.x + d * Math.cos(a), f.y + d * Math.sin(a), 2 * (1 - p) + 0.5, 0, Math.PI * 2);
+            c.fill();
+          }
+        }
+      }
+    }
+  }
+
+  modePolyBtn.addEventListener('click', enterPoly);
+  modeNormalBtn.addEventListener('click', exitPoly);
+  polyAddBtn.addEventListener('click', addPolyLayer);
+  polyResetBtn.addEventListener('click', resetPolyConfig);
+  document.getElementById('polyPreset32').addEventListener('click', () => applyPolyPreset(3, 2));
+  document.getElementById('polyPreset43').addEventListener('click', () => applyPolyPreset(4, 3));
+  document.getElementById('polyPreset54').addEventListener('click', () => applyPolyPreset(5, 4));
+  polyLcmToggle.addEventListener('change', () => {
+    polyLcmOn = polyLcmToggle.checked;
+    renderPolyMeta();
+    persistPoly();
+  });
+  polyTrailsToggle.addEventListener('change', () => {
+    polyTrailsOn = polyTrailsToggle.checked;
+    if (!polyTrailsOn && polyVis) {
+      for (const m of polyVis.markers.values()) m.trail.length = 0;
+    }
+    persistPoly();
+  });
+  window.addEventListener('resize', () => {
+    if (polyMode) sizePolyCanvas();
+  });
+
+  if (debug) {
+    window.__polyDebug = {
+      state: () => ({
+        running,
+        mode: polyMode,
+        cycleStart: polyCycleStart,
+        cycleT: polyCycleT,
+        seq: polyCycleSeq,
+        now: ctx ? ctx.currentTime : 0,
+        layers: polyLayers.map((l, k) => ({
+          id: l.id, k, n: l.n, pendingN: l.pendingN, nextIdx: l.nextIdx, startSeq: l.startSeq,
+          gain: l.gain, mute: l.mute, solo: l.solo, voice: l.voice, target: layerTarget(l),
+        })),
+      vis: polyVis ? {
+        cycleStart: polyVis.cycleStart,
+        cycleT: polyVis.cycleT,
+        coins: polyVis.coins,
+        markers: Array.from(polyVis.markers.entries()).map(([id, m]) => ({ id, curJ: m.curJ, prevJ: m.prevJ, trail: m.trail.length })),
+      } : null,
+      }),
+      geom: () => polyGeom(),
+      vertex: (k, j, n) => vertexPos(polyGeom(), k, j, n),
+      canvas: () => ({ w: polyCanvas.width, h: polyCanvas.height, dpr: polySize.dpr, cssW: polySize.w }),
+    };
+  }
+
   buildBeats();
   updateGroupings();
   applyBpm(bpm, true);
@@ -1200,6 +2033,7 @@ registerProcessor('sync-detector', SyncDetector);
   autoCapField.value = String(autoCap);
   ownToneSelect.value = String(ownTone);
   updateSyncControls();
+  loadPoly();
   renderPractice();
   renderAuto();
   setInterval(() => {

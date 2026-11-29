@@ -23,6 +23,11 @@
       </button>
     </header>
 
+    <div class="mode-switch" role="group" aria-label="Режим сцены">
+      <button type="button" class="mode-btn" id="modeNormal" aria-pressed="true">Обычный</button>
+      <button type="button" class="mode-btn" id="modePoly" aria-pressed="false">Полиритм</button>
+    </div>
+
     <section class="display" aria-live="off">
       <div class="pulse-ring" id="pulseRing"></div>
       <div class="bpm" id="bpmDisplay">120</div>
@@ -30,6 +35,15 @@
     </section>
 
     <div class="beats" id="beats" aria-label="Доли такта"></div>
+
+    <section class="poly-scene" id="polyScene" hidden aria-label="Полиритм">
+      <canvas id="polyCanvas"></canvas>
+      <div class="poly-legend" id="polyLegend"></div>
+      <div class="poly-meta">
+        <span id="polyCoin">Совпадений за цикл: 0</span>
+        <span id="polyCycleInfo"></span>
+      </div>
+    </section>
 
     <div class="practice">
       <span class="chip">Практика · <span class="time" id="practiceTime">00:00</span></span>
@@ -64,7 +78,7 @@
         </select>
       </div>
 
-      <div class="meter-row">
+      <div class="meter-row" id="accentRow">
         <label for="accentPreset">Акценты</label>
         <select id="accentPreset">
           <option value="first" selected>Первая</option>
@@ -99,6 +113,24 @@
       <p class="hint">Пробел — старт/стоп · M — mute · 1–4 — тембр · клик по доле — акцент</p>
 
       <button type="button" class="btn-small reset-settings" id="resetSettings">Сброс настроек</button>
+    </section>
+
+    <section class="controls poly-panel" id="polyPanel" hidden aria-label="Полиритм">
+      <div class="poly-head">
+        <span class="auto-title">Слои</span>
+        <div class="poly-presets">
+          <button type="button" class="btn-small" id="polyPreset32">3:2</button>
+          <button type="button" class="btn-small" id="polyPreset43">4:3</button>
+          <button type="button" class="btn-small" id="polyPreset54">5:4</button>
+        </div>
+      </div>
+      <div class="poly-layers" id="polyLayers"></div>
+      <div class="poly-actions">
+        <button type="button" class="btn-small" id="polyAdd">+ Добавить слой</button>
+        <label class="poly-check"><input type="checkbox" id="polyLcm"> Сетка LCM</label>
+        <label class="poly-check"><input type="checkbox" id="polyTrails" checked> Шлейфы</label>
+        <button type="button" class="btn-small" id="polyReset">Сброс</button>
+      </div>
     </section>
 
     <section class="controls auto-panel" aria-label="Автоускорение">

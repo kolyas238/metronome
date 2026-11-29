@@ -540,14 +540,325 @@ select {
   transition: width 0.1s linear;
 }
 
+.mode-switch {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.mode-btn {
+  flex: 1;
+  padding: 8px 2px;
+  font: inherit;
+  font-size: 0.85rem;
+  background: var(--bg);
+  color: var(--muted);
+  border: none;
+  border-right: 1px solid var(--border);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.mode-btn:last-child { border-right: none; }
+
+.mode-btn:hover { color: var(--text); }
+
+.mode-btn[aria-pressed="true"] {
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+body.poly-on .display,
+body.poly-on .beats,
+body.poly-on #accentRow,
+body.poly-on #groupings,
+body.poly-on .voice-row { display: none; }
+
+.poly-scene {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#polyCanvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.poly-legend {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.poly-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.poly-legend-item i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--lc);
+  box-shadow: 0 0 6px var(--lc);
+}
+
+.poly-legend-item b { color: var(--text); font-weight: 600; }
+
+@keyframes legendPulse {
+  0%   { transform: scale(1.22); border-color: var(--lc); }
+  100% { transform: scale(1); }
+}
+
+.poly-legend-item.pulse { animation: legendPulse 0.25s ease-out; }
+
+.poly-meta {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+#polyCoin { color: var(--accent-strong); }
+
+.poly-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.poly-presets { display: flex; gap: 6px; }
+
+.poly-layers {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.poly-layer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--lc);
+}
+
+.poly-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.poly-chip {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--lc);
+  box-shadow: 0 0 8px var(--lc);
+}
+
+.poly-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.poly-step {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  font: inherit;
+  font-size: 1rem;
+  line-height: 1;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.poly-step:hover { border-color: var(--lc); }
+
+.poly-n {
+  min-width: 1.6em;
+  text-align: center;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.poly-implied {
+  margin-left: auto;
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.poly-voice {
+  padding: 4px 6px;
+  font-size: 0.78rem;
+  border-radius: 8px;
+  max-width: 6.4rem;
+}
+
+.poly-toggle {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.poly-toggle:hover { color: var(--text); }
+
+.poly-mute[aria-pressed="true"] {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.poly-solo[aria-pressed="true"] {
+  border-color: var(--accent-strong);
+  color: var(--accent-strong);
+}
+
+.poly-del {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  font: inherit;
+  font-size: 0.8rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.poly-del:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.poly-bottom {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.poly-gain {
+  flex: 1 1 90px;
+  min-width: 70px;
+  height: 22px;
+  accent-color: var(--lc);
+}
+
+.poly-apreset {
+  padding: 4px 6px;
+  font-size: 0.78rem;
+  border-radius: 8px;
+}
+
+.poly-beats {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.poly-beat {
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  appearance: none;
+  font: inherit;
+  cursor: pointer;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 2px solid var(--border);
+  transition: background 0.08s, border-color 0.08s;
+}
+
+.poly-beat:hover { border-color: var(--lc); }
+
+.poly-beat.accent {
+  border-color: var(--lc);
+  background: var(--lc);
+  box-shadow: 0 0 6px var(--lc);
+}
+
+.poly-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.poly-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.poly-check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+#polyAdd { color: var(--accent); }
+
+#polyAdd:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 @media (max-width: 360px) {
   .controls { padding: 14px; }
   .buttons { flex-direction: column; }
+  .poly-implied { margin-left: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .pulse-ring.pulse,
   .pulse-ring.pulse-accent,
   .btn.flash,
-  .bpm.bump { animation: none; }
+  .bpm.bump,
+  .poly-legend-item.pulse { animation: none; }
 }
