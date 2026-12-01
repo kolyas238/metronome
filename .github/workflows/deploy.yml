@@ -24,8 +24,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
       - name: Check JS syntax
-        run: node --check app.js
+        run: |
+          node --check app.js
+          node --check logic.js
+          node --check test/subdivisions.test.js
+
+      - name: Unit tests (gate before deploy)
+        run: node --test "tests/**/*.test.mjs"
 
       - name: Configure Pages
         uses: actions/configure-pages@v5

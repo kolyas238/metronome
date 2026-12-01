@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [test, 'feat/**']
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Check JS syntax
+        run: |
+          node --check app.js
+          node --check logic.js
+          node --check test/subdivisions.test.js
+
+      - name: Unit tests (pure logic)
+        run: node --test "tests/**/*.test.mjs"
