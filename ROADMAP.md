@@ -62,6 +62,7 @@
 - [x] Чистая логика в logic.js (UMD): сетка/границы тактов, per-bar bpm, LCM/совпадения, audible-фильтр, сабдивижены, валидация; юнит-тесты tests/logic.test.mjs (node:test, 15 тестов).
 - [x] Workflow: ветка test (интеграция), CI на push в test и feat/* (node --check всех js + node --test), деплой main с тест-гейтом; промоушн в main только по команде (--no-ff, тег vNext); README — поток feat→test→обкатка→main и чек-лист защиты main.
 - [x] Node-харнесс: ramp per-bar 90→120, chain 0→1→2→3→0, once стоп в конце, jump по строке, поли-секции 4:3/7:8 играют end-to-end.
+- [x] Десктопный гейт и compact-лейаут: entitlements.js (canUseConstructor: viewport ≥1024 И подписка-заглушка), ниже 1024 — teaser с PRO-бейджем и disabled-тумблером (таблица/планировщик не монтируются); на ≥1024 панель min(1240px, 100vw−48px), таблица CSS grid в одну линию без бокового скролла, вертикальный скролл страницы в палитре, sticky header, compact-контролы (font 13/height 32, степперы 26, icon-only действия, ellipsis имени, акценты ≤8 + «+N»); юнит-тесты гейта и харнесс-проверка 900/1024.
 
 ## Этап 3 — Мобилка
 

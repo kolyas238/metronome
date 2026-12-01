@@ -33,6 +33,7 @@ jobs:
         run: |
           node --check app.js
           node --check logic.js
+          node --check entitlements.js
           node --check test/subdivisions.test.js
 
       - name: Unit tests (gate before deploy)

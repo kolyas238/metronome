@@ -33,6 +33,12 @@
       <button type="button" class="mode-btn" id="pcCtor" aria-pressed="false">Конструктор</button>
     </div>
 
+    <section class="pc-teaser" id="pcTeaser" hidden aria-label="Конструктор недоступен">
+      <span class="pro-badge">PRO</span>
+      <span class="pc-teaser-text">Конструктор — десктопная PRO-фича</span>
+      <span class="pc-teaser-sub">Доступно на экранах от 1024px с подпиской. Свободный режим, полиритм и акустика работают на любой ширине.</span>
+    </section>
+
     <section class="controls pc-panel" id="pcPanel" hidden aria-label="Конструктор паттернов">
       <div class="pc-head-row">
         <input type="text" id="pcName" class="pc-arr-name" maxlength="40" aria-label="Имя аранжировки">
@@ -249,6 +255,7 @@
     <button type="button" class="toast-undo" id="toastUndo">Отменить</button>
   </div>
 
+  <script src="./entitlements.js"></script>
   <script src="./logic.js"></script>
   <script src="./app.js"></script>
 </body>

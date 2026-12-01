@@ -3130,7 +3130,9 @@ registerProcessor('sync-detector', SyncDetector);
   // --- Конструктор паттернов: аранжировка из секций, играется по цепочке ---
 
   const Logic = window.Logic;
+  const Entitlements = window.Entitlements;
   const LS_PC = 'metronome.pattern';
+  const pcTeaserEl = document.getElementById('pcTeaser');
   const pcPanelEl = document.getElementById('pcPanel');
   const pcTableEl = document.getElementById('pcTable');
   const pcToggleFree = document.getElementById('pcFree');
@@ -3251,8 +3253,8 @@ registerProcessor('sync-detector', SyncDetector);
     head.innerHTML =
       '<span class="pc-c-num">#</span><span class="pc-c-name">Имя</span><span class="pc-c-bars">Такты</span>' +
       '<span class="pc-c-meter">Размер</span><span class="pc-c-bpm">BPM от→до</span><span class="pc-c-sub">Деление</span>' +
-      '<span class="pc-c-acc">Акценты</span><span class="pc-c-voice">Тембр</span><span class="pc-c-mode">Режим</span>' +
-      '<span class="pc-c-time">Время</span><span class="pc-c-act">Действия</span>';
+      '<span class="pc-c-acc">Акценты</span><span class="pc-c-voice">Кит</span><span class="pc-c-mode">Режим</span>' +
+      '<span class="pc-c-act">Действия</span>';
     pcTableEl.appendChild(head);
     pcArr.sections.forEach((sec, idx) => {
       const row = document.createElement('div');
@@ -3260,26 +3262,27 @@ registerProcessor('sync-detector', SyncDetector);
       row.dataset.id = sec.id;
       row.draggable = true;
       const dur = Logic.sectionDuration(sec);
+      row.title = sec.name + ' · ' + fmtDur(dur);
       row.innerHTML =
         '<span class="pc-c-num pc-handle" title="Перетащить">' + (idx + 1) + '</span>' +
-        '<span class="pc-c-name"><input type="text" class="pc-name" maxlength="40" value="' + escapeHtml(sec.name) + '" aria-label="Имя секции"></span>' +
+        '<span class="pc-c-name"><input type="text" class="pc-name" maxlength="40" value="' + escapeHtml(sec.name) + '" title="' + escapeHtml(sec.name) + '" aria-label="Имя секции"></span>' +
         '<span class="pc-c-bars"><span class="pc-stepper"><button type="button" class="pc-step" data-d="-1">−</button><b class="pc-bars">' + sec.bars + '</b><button type="button" class="pc-step" data-d="1">+</button></span></span>' +
         '<span class="pc-c-meter"><select class="pc-meter">' + Logic.METERS.map((m) => '<option value="' + m + '"' + (m === sec.meter ? ' selected' : '') + '>' + m + '/4</option>').join('') + '</select></span>' +
         '<span class="pc-c-bpm"><input type="number" class="pc-bpm-from" min="30" max="240" value="' + sec.bpmFrom + '" aria-label="BPM от"><i>→</i><input type="number" class="pc-bpm-to" min="30" max="240" value="' + sec.bpmTo + '" aria-label="BPM до"></span>' +
         '<span class="pc-c-sub"><select class="pc-sub">' + [1, 2, 3, 4].map((s) => '<option value="' + s + '"' + (s === sec.subdiv ? ' selected' : '') + '>×' + s + '</option>').join('') + '</select></span>' +
         '<span class="pc-c-acc"><span class="pc-acc"></span></span>' +
         '<span class="pc-c-voice"><select class="pc-voice">' + voiceOptionsHtml(sec.voice) + '</select></span>' +
-        '<span class="pc-c-mode"><button type="button" class="pc-mode-chip" aria-pressed="' + (sec.mode === 'poly') + '">' + (sec.mode === 'poly' ? 'Поли' : 'Обычный') + '</button></span>' +
-        '<span class="pc-c-time">' + fmtDur(dur) + '</span>' +
+        '<span class="pc-c-mode"><button type="button" class="pc-mode-chip" aria-pressed="' + (sec.mode === 'poly') + '" title="Режим секции">' + (sec.mode === 'poly' ? 'Поли' : 'Обычный') + '</button></span>' +
         '<span class="pc-c-act">' +
-          '<button type="button" class="pc-act pc-dup" title="Дублировать">⧉</button>' +
-          '<button type="button" class="pc-act pc-up" title="Вверх">↑</button>' +
-          '<button type="button" class="pc-act pc-down" title="Вниз">↓</button>' +
-          '<button type="button" class="pc-act pc-del" title="Удалить">✕</button>' +
+          '<button type="button" class="pc-act pc-dup" title="Дублировать" aria-label="Дублировать секцию">⧉</button>' +
+          '<button type="button" class="pc-act pc-up" title="Вверх" aria-label="Переместить вверх">↑</button>' +
+          '<button type="button" class="pc-act pc-down" title="Вниз" aria-label="Переместить вниз">↓</button>' +
+          '<button type="button" class="pc-act pc-del" title="Удалить" aria-label="Удалить секцию">✕</button>' +
         '</span>' +
         '<span class="pc-progress"><span class="pc-progress-fill"></span><span class="pc-progress-text"></span></span>';
       const accBox = row.querySelector('.pc-acc');
-      sec.accents.forEach((a, j) => {
+      const ACC_CAP = 8;
+      sec.accents.slice(0, ACC_CAP).forEach((a, j) => {
         const d = document.createElement('button');
         d.type = 'button';
         d.className = 'pc-acc-dot' + (a ? ' accent' : '');
@@ -3292,6 +3295,13 @@ registerProcessor('sync-detector', SyncDetector);
         });
         accBox.appendChild(d);
       });
+      if (sec.accents.length > ACC_CAP) {
+        const chip = document.createElement('span');
+        chip.className = 'pc-acc-more';
+        chip.textContent = '+' + (sec.accents.length - ACC_CAP);
+        chip.title = 'Ещё ' + (sec.accents.length - ACC_CAP) + ' долей';
+        accBox.appendChild(chip);
+      }
       row.addEventListener('click', () => pcSelectSection(sec.id, running));
       row.querySelector('.pc-name').addEventListener('click', (e) => e.stopPropagation());
       row.querySelector('.pc-name').addEventListener('change', (e) => {
@@ -3593,6 +3603,7 @@ registerProcessor('sync-detector', SyncDetector);
 
   function pcEnter() {
     if (pcActive) return;
+    if (!Entitlements.canUseConstructor()) { showToast('Конструктор — десктопная PRO-фича (экран от 1024px)', null); return; }
     if (syncMode !== 'off') { showToast('Конструктор недоступен при синхронизации — сначала «Стоп синхронизации»', null); return; }
     if (running) stop();
     pcStashFree();
@@ -3621,6 +3632,16 @@ registerProcessor('sync-detector', SyncDetector);
     pcToggleCtor.setAttribute('aria-pressed', 'false');
     pcRestoreFree();
     renderAuto();
+  }
+
+  // Гейт: ниже 1024px (или будущий lock) — teaser вместо таблицы, тумблер disabled,
+  // таблица и её планировщик не монтируются. Свободный/поли/акустика живут на любой ширине.
+  function pcApplyGate() {
+    const allowed = Entitlements.canUseConstructor();
+    pcToggleCtor.disabled = !allowed;
+    pcToggleCtor.title = allowed ? '' : 'Конструктор — десктопная PRO-фича (экран от 1024px)';
+    pcTeaserEl.hidden = allowed;
+    if (!allowed && pcActive) pcExit();
   }
 
   // --- Воспроизведение конструктора ---
@@ -3807,6 +3828,7 @@ registerProcessor('sync-detector', SyncDetector);
 
   pcToggleFree.addEventListener('click', pcExit);
   pcToggleCtor.addEventListener('click', pcEnter);
+  window.addEventListener('resize', pcApplyGate);
   pcAddBtn.addEventListener('click', pcAddSection);
   pcSnapBtn.addEventListener('click', () => {
     const sec = pcSelectedSection();
@@ -3891,6 +3913,7 @@ registerProcessor('sync-detector', SyncDetector);
   loadPoly();
   loadKits();
   pcLoad();
+  pcApplyGate();
   renderPractice();
   renderAuto();
   setInterval(() => {

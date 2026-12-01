@@ -111,6 +111,7 @@ function setupEnv(lsSeed) {
   g.webkitAudioContext = FakeAudioContext;
   g.Worker = FakeWorker;
   g.devicePixelRatio = 1;
+  g.innerWidth = 1440;
   g.requestAnimationFrame = () => 0;
   g.cancelAnimationFrame = () => {};
   g.URL = g.URL || {};
@@ -128,6 +129,7 @@ function setupEnv(lsSeed) {
 }
 
 function loadApp() {
+  globalThis.Entitlements = require('../entitlements.js');
   globalThis.Logic = require('../logic.js');
   const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
   // eslint-disable-next-line no-eval
@@ -392,6 +394,33 @@ async function pcPolyCase() {
   assert.ok(c.beat + c.accent > 20, 'поли-клики звучат');
 }
 
+async function pcGateCase() {
+  // Ниже 1024: teaser, тумблер disabled, конструктор не монтируется.
+  audioInstances.length = 0; workerInstances.length = 0;
+  setupEnv({});
+  globalThis.innerWidth = 900;
+  loadApp();
+  await tick();
+  const dbg = globalThis.__polyDebug;
+  const els = globalThis.__els;
+  assert.strictEqual(els.get('pcCtor').disabled, true, 'тумблер конструктора заблокирован');
+  assert.strictEqual(els.get('pcTeaser').hidden, false, 'teaser виден');
+  els.get('pcCtor').fire('click');
+  await tick();
+  assert.strictEqual(dbg.pc().active, false, 'конструктор не включился ниже 1024');
+  console.log('[pc gate 900] teaser shown, toggle disabled, constructor not mounted');
+  // Десктоп: конструктор доступен.
+  audioInstances.length = 0; workerInstances.length = 0;
+  setupEnv({});
+  globalThis.innerWidth = 1024;
+  loadApp();
+  await tick();
+  const els2 = globalThis.__els;
+  assert.strictEqual(els2.get('pcCtor').disabled, false, 'на 1024 тумблер активен');
+  assert.strictEqual(els2.get('pcTeaser').hidden, true, 'на 1024 teaser скрыт');
+  console.log('[pc gate 1024] toggle enabled, teaser hidden');
+}
+
 (async () => {
   await normalCase(4, 16, 12);
   await normalCase(3, 12, 8);
@@ -404,5 +433,6 @@ async function pcPolyCase() {
   await pcOnceCase();
   await pcJumpCase();
   await pcPolyCase();
-  console.log('\nALL SUBDIVISION + PATTERN CONSTRUCTOR CHECKS PASSED');
+  await pcGateCase();
+  console.log('\nALL SUBDIVISION + PATTERN CONSTRUCTOR + GATE CHECKS PASSED');
 })().catch((err) => { console.error('TEST FAILED:', err); process.exit(1); });

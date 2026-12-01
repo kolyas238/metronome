@@ -1097,10 +1097,49 @@ body.poly-on .voice-row { display: none; }
   cursor: default;
 }
 
-/* --- Конструктор паттернов --- */
+/* --- Конструктор паттернов (десктопная PRO-фича) --- */
 .pc-switch { margin-top: -4px; }
 
-.pc-panel { gap: 12px; }
+.pc-switch .mode-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Десктопный лейаут: широкий контейнер, вертикальный скролл у страницы, бокового нет. */
+body.pc-on { padding: 24px; align-items: flex-start; }
+body.pc-on .app { max-width: min(1240px, calc(100vw - 48px)); }
+
+.pc-teaser {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 22px 18px;
+  text-align: center;
+  background: var(--surface);
+  border: 1px dashed var(--border);
+  border-radius: 18px;
+}
+
+.pro-badge {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #1a1206;
+  background: linear-gradient(135deg, var(--accent-strong), #f59e0b);
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.4);
+}
+
+.pc-teaser-text { font-size: 1rem; font-weight: 700; color: var(--text); }
+.pc-teaser-sub { font-size: 0.8rem; color: var(--muted); max-width: 46ch; }
+
+.pc-panel { gap: 12px; width: 100%; }
+
+/* Вертикальный скролл страницы — в палитре проекта; бокового скролла нет. */
+html { scrollbar-width: thin; scrollbar-color: rgba(56, 189, 248, 0.5) var(--bg); }
+html::-webkit-scrollbar { width: 12px; }
+html::-webkit-scrollbar-track { background: var(--bg); }
+html::-webkit-scrollbar-thumb { background: rgba(56, 189, 248, 0.5); border-radius: 8px; border: 3px solid var(--bg); }
+html::-webkit-scrollbar-thumb:hover { background: var(--accent); }
 
 .pc-head-row {
   display: flex;
@@ -1154,28 +1193,20 @@ body.poly-on .voice-row { display: none; }
 }
 
 .pc-table-wrap {
-  overflow: auto;
-  max-height: 46vh;
+  overflow: visible;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--bg);
-  scrollbar-width: thin;
-  scrollbar-color: var(--accent) var(--surface);
 }
 
-.pc-table-wrap::-webkit-scrollbar { width: 10px; height: 10px; }
-.pc-table-wrap::-webkit-scrollbar-track { background: var(--surface); border-radius: 8px; }
-.pc-table-wrap::-webkit-scrollbar-thumb { background: rgba(56, 189, 248, 0.5); border-radius: 8px; border: 2px solid var(--surface); }
-.pc-table-wrap::-webkit-scrollbar-thumb:hover { background: var(--accent); }
-
-.pc-table { min-width: 62rem; }
+.pc-table { width: 100%; }
 
 .pc-row {
   position: relative;
   display: grid;
-  grid-template-columns: 2.2rem minmax(7rem, 1.4fr) 4.6rem 4.4rem 6.4rem 3.8rem minmax(4.5rem, 1fr) 6.2rem 4.6rem 3.4rem 6.4rem;
+  grid-template-columns: 24px minmax(0, 1.5fr) 78px 64px 108px 54px minmax(56px, 1fr) minmax(84px, 1.1fr) 70px 112px;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   padding: 7px 10px;
   border-bottom: 1px solid var(--border);
   cursor: pointer;
@@ -1209,24 +1240,31 @@ body.poly-on .voice-row { display: none; }
 .pc-handle { cursor: grab; }
 .pc-handle:active { cursor: grabbing; }
 
+.pc-c-name { min-width: 0; }
+
 .pc-name {
   width: 100%;
-  padding: 4px 6px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
   background: var(--surface);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 7px;
-  font-size: 0.8rem;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 .pc-stepper { display: inline-flex; align-items: center; gap: 3px; }
 
 .pc-step {
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   font: inherit;
-  font-size: 0.9rem;
+  font-size: 0.95rem;
   line-height: 1;
   border-radius: 6px;
   border: 1px solid var(--border);
@@ -1236,28 +1274,39 @@ body.poly-on .voice-row { display: none; }
 }
 
 .pc-step:hover { border-color: var(--accent); }
-.pc-bars { min-width: 1.5em; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
+.pc-bars { min-width: 1.4em; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
 
-.pc-row select { padding: 3px 4px; font-size: 0.76rem; border-radius: 7px; max-width: 100%; }
+.pc-row select {
+  height: 32px;
+  padding: 0 4px;
+  font-size: 13px;
+  border-radius: 7px;
+  max-width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
 
-.pc-c-bpm { display: inline-flex; align-items: center; gap: 3px; }
+.pc-c-bpm { display: inline-flex; align-items: center; gap: 3px; min-width: 0; }
 .pc-c-bpm i { color: var(--muted); font-style: normal; }
 .pc-bpm-from, .pc-bpm-to {
-  width: 2.7rem;
-  padding: 3px 2px;
+  width: 46px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 2px;
   background: var(--surface);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 7px;
-  font-size: 0.76rem;
+  font-size: 13px;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
-.pc-acc { display: inline-flex; gap: 3px; flex-wrap: wrap; }
+.pc-acc { display: inline-flex; align-items: center; gap: 3px; min-width: 0; }
 .pc-acc-dot {
   width: 9px;
   height: 9px;
+  flex: 0 0 auto;
   padding: 0;
   border-radius: 50%;
   border: 1px solid var(--border);
@@ -1265,9 +1314,11 @@ body.poly-on .voice-row { display: none; }
   cursor: pointer;
 }
 .pc-acc-dot.accent { background: var(--accent-strong); border-color: var(--accent-strong); }
+.pc-acc-more { font-size: 0.66rem; color: var(--muted); white-space: nowrap; }
 
 .pc-mode-chip {
-  padding: 3px 7px;
+  height: 26px;
+  padding: 0 8px;
   font: inherit;
   font-size: 0.7rem;
   border-radius: 999px;
@@ -1275,18 +1326,17 @@ body.poly-on .voice-row { display: none; }
   background: var(--surface);
   color: var(--muted);
   cursor: pointer;
+  white-space: nowrap;
 }
 .pc-mode-chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: rgba(56, 189, 248, 0.12); }
 
-.pc-c-time { font-size: 0.74rem; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
-
-.pc-c-act { display: inline-flex; gap: 2px; }
+.pc-c-act { display: inline-flex; gap: 2px; justify-content: flex-end; }
 .pc-act {
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   font: inherit;
-  font-size: 0.78rem;
+  font-size: 0.82rem;
   border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--surface);

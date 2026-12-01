@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [test, 'feat/**']
+    branches: [test, 'feat/**', 'fix/**']
 
 jobs:
   test:
@@ -20,6 +20,7 @@ jobs:
         run: |
           node --check app.js
           node --check logic.js
+          node --check entitlements.js
           node --check test/subdivisions.test.js
 
       - name: Unit tests (pure logic)
