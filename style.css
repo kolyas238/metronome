@@ -184,6 +184,34 @@ body {
   box-shadow: 0 0 14px rgba(251, 191, 36, 0.65);
 }
 
+.beat-sub {
+  width: 6px;
+  height: 6px;
+  margin: 0 -4px;
+  align-self: center;
+  border-radius: 50%;
+  background: var(--border);
+  transition: background 0.06s, box-shadow 0.06s, transform 0.06s;
+}
+
+.beat-sub.hit {
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.7);
+  transform: scale(1.5);
+}
+
+.subdiv-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.subdiv-hint {
+  font-size: 0.72rem;
+  color: var(--accent-strong);
+  white-space: nowrap;
+}
+
 .controls {
   display: flex;
   flex-direction: column;
@@ -573,6 +601,7 @@ select {
 body.poly-on .display,
 body.poly-on .beats,
 body.poly-on #accentRow,
+body.poly-on #subdivRow,
 body.poly-on #groupings,
 body.poly-on .voice-row { display: none; }
 
@@ -822,6 +851,14 @@ body.poly-on .voice-row { display: none; }
   font-size: 0.78rem;
   border-radius: 8px;
   max-width: 6.4rem;
+}
+
+.poly-subdiv {
+  padding: 3px 4px;
+  font-size: 0.74rem;
+  border-radius: 8px;
+  max-width: 3.8rem;
+  color: var(--lc);
 }
 
 .poly-toggle {

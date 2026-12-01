@@ -92,6 +92,19 @@
         </select>
       </div>
 
+      <div class="meter-row" id="subdivRow">
+        <label for="subdiv">Деление</label>
+        <span class="subdiv-ctl">
+          <select id="subdiv" aria-label="Деление долей на саб-удары">
+            <option value="1" selected>Четверти (1)</option>
+            <option value="2">Восьмые (2)</option>
+            <option value="3">Триоли (3)</option>
+            <option value="4">Шестнадцатые (4)</option>
+          </select>
+          <span class="subdiv-hint" id="subdivHint" hidden>в синхронизации — 1</span>
+        </span>
+      </div>
+
       <div class="groupings" id="groupings" hidden>
         <span class="groupings-label">Группировки</span>
         <button type="button" class="btn grouping" id="group322">3+2+2</button>

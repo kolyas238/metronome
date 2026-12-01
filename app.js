@@ -20,25 +20,25 @@
       attack: 0.002,
       accent: { f: 1500, gain: 1.0, dur: 0.05 },
       beat: { f: 1000, gain: 0.6, dur: 0.04 },
-      sub: { f: 800, gain: 0.3, dur: 0.03 },
+      sub: { f: 800, gain: 0.13, dur: 0.03 },
     },
     beep: {
       attack: 0.005,
       accent: { f: 1320, gain: 0.5, dur: 0.09 },
       beat: { f: 880, gain: 0.32, dur: 0.07 },
-      sub: { f: 660, gain: 0.18, dur: 0.05 },
+      sub: { f: 660, gain: 0.07, dur: 0.05 },
     },
     wood: {
       attack: 0.002,
       accent: { f: 1050, gain: 0.8, dur: 0.06 },
       beat: { f: 800, gain: 0.5, dur: 0.05 },
-      sub: { f: 620, gain: 0.28, dur: 0.04 },
+      sub: { f: 620, gain: 0.11, dur: 0.04 },
     },
     cowbell: {
       attack: 0.002,
       accent: { f: 800, gain: 0.55, dur: 0.3 },
       beat: { f: 640, gain: 0.35, dur: 0.22 },
-      sub: { f: 520, gain: 0.2, dur: 0.16 },
+      sub: { f: 520, gain: 0.08, dur: 0.16 },
     },
   };
   const VOICE_ORDER = ['click', 'beep', 'wood', 'cowbell'];
@@ -77,6 +77,8 @@
   const numberField = document.getElementById('bpmNumber');
   const meterSelect = document.getElementById('meter');
   const accentPreset = document.getElementById('accentPreset');
+  const subdivSelect = document.getElementById('subdiv');
+  const subdivHint = document.getElementById('subdivHint');
   const groupingsEl = document.getElementById('groupings');
   const groupBtns = {
     '322': document.getElementById('group322'),
@@ -143,6 +145,7 @@
   let volume = VOL_DEFAULT;
   let muted = false;
   let voice = 'click';
+  let subdiv = 1;
 
   let ctx = null;
   let master = null;
@@ -152,6 +155,8 @@
   const activeClicks = [];
   const visualQueue = [];
   let dots = [];
+  let subDots = [];
+  let subDotPulses = [];
 
   let worker = null;
   let workerFailed = false;
@@ -323,8 +328,8 @@
     const useAccent = kind === 'accent' && kit.accentBuffer;
     const buf = useAccent ? kit.accentBuffer : kit.buffer;
     if (!buf) return;
-    // Нет акцент-слота — обычный сэмпл звучит громче; саб-удар — тише.
-    const level = kind === 'accent' ? (useAccent ? 0.9 : 1.0) : kind === 'sub' ? 0.35 : 0.7;
+    // Нет акцент-слота — обычный сэмпл звучит громче; саб-удар — тише (~0.22 от обычного).
+    const level = kind === 'accent' ? (useAccent ? 0.9 : 1.0) : kind === 'sub' ? 0.15 : 0.7;
     const dur = buf.duration;
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0, time);
@@ -349,10 +354,31 @@
     if (debug) console.log('[sample]', kit.name, useAccent ? 'accent' : kind, 't', time.toFixed(4));
   }
 
+  // В акустическом синк-режиме деление принудительно 1: детектор onset'ов не должен путаться.
+  function effectiveSubdiv() {
+    return syncMode === 'off' ? subdiv : 1;
+  }
+
+  const dbgCounts = { beat: 0, accent: 0, sub: 0, polySub: 0 };
+
   function scheduleClick(beat, time) {
     const accent = Boolean(accents[beat]);
     playVoice(voice, accent ? 'accent' : 'beat', time);
-    visualQueue.push({ beat, time, accent });
+    visualQueue.push({ kind: 'beat', beat, time, accent });
+    if (debug) dbgCounts[accent ? 'accent' : 'beat']++;
+    const sub = effectiveSubdiv();
+    if (sub > 1) {
+      const spb = 60 / bpm;
+      for (let k = 1; k < sub; k++) {
+        const ts = time + (k * spb) / sub;
+        playVoice(voice, 'sub', ts);
+        visualQueue.push({ kind: 'sub', beat, k, time: ts });
+        if (debug) {
+          dbgCounts.sub++;
+          console.log('[sub] kind=sub parent=beat beat', beat, 'k', k, 'layer', '-', 'audible', true, 't', ts.toFixed(4));
+        }
+      }
+    }
     if (synth && syncMode === 'follow' && syncLocked) {
       // Тестовый хук: свой onset имитирует микрофон, услышавший собственный удар.
       const delay = Math.max(0, (time - ctx.currentTime) * 1000);
@@ -429,14 +455,40 @@
     pulseRing.classList.add(accent ? 'pulse-accent' : 'pulse');
   }
 
+  function pulseSubDot(beat, k) {
+    const group = subDots[beat];
+    if (!group) return;
+    const el = group[k - 1];
+    if (!el) return;
+    el.classList.add('hit');
+    subDotPulses.push({ el, until: ctx.currentTime + 0.12 });
+  }
+
+  function expireSubDots(now) {
+    for (let i = subDotPulses.length - 1; i >= 0; i--) {
+      if (now >= subDotPulses[i].until) {
+        subDotPulses[i].el.classList.remove('hit');
+        subDotPulses.splice(i, 1);
+      }
+    }
+  }
+
+  function clearSubDots() {
+    for (const g of subDots) for (const el of g) el.classList.remove('hit');
+    subDotPulses = [];
+  }
+
   function visualLoop() {
     if (!running) return;
     const now = ctx.currentTime;
     let due = null;
     while (visualQueue.length && visualQueue[0].time <= now) {
-      due = visualQueue.shift();
+      const ev = visualQueue.shift();
+      if (ev.kind === 'sub') pulseSubDot(ev.beat, ev.k);
+      else due = ev;
     }
     if (due) renderBeat(due.beat, due.accent);
+    expireSubDots(now);
     requestAnimationFrame(visualLoop);
   }
 
@@ -508,6 +560,7 @@
     stopTimer();
     cancelPendingClicks();
     for (const d of dots) d.classList.remove('active');
+    clearSubDots();
     pulseRing.classList.remove('pulse', 'pulse-accent');
     if (polyMode && polyVis) {
       for (const m of polyVis.markers.values()) m.trail.length = 0;
@@ -551,6 +604,9 @@
   function buildBeats() {
     beatsEl.textContent = '';
     dots = [];
+    subDots = [];
+    subDotPulses = [];
+    const sub = effectiveSubdiv();
     for (let i = 0; i < beatsPerMeasure; i++) {
       const d = document.createElement('button');
       d.type = 'button';
@@ -558,6 +614,15 @@
       d.addEventListener('click', () => toggleAccent(i));
       beatsEl.appendChild(d);
       dots.push(d);
+      const group = [];
+      for (let k = 1; k < sub; k++) {
+        const s = document.createElement('span');
+        s.className = 'beat-sub';
+        s.setAttribute('aria-hidden', 'true');
+        beatsEl.appendChild(s);
+        group.push(s);
+      }
+      subDots.push(group);
     }
     syncDots();
   }
@@ -762,11 +827,12 @@
       volume = Math.round(clampNum(raw.volume, 0, 100, VOL_DEFAULT));
       muted = Boolean(raw.muted);
       voice = VOICES[raw.voice] || (typeof raw.voice === 'string' && raw.voice.indexOf('kit:') === 0) ? raw.voice : 'click';
+      subdiv = Math.round(clampNum(raw.subdiv, 1, 4, 1));
     } catch (err) { /* останутся дефолты */ }
   }
 
   function persistSound() {
-    lsSet(LS_SOUND, JSON.stringify({ volume, muted, voice }));
+    lsSet(LS_SOUND, JSON.stringify({ volume, muted, voice, subdiv }));
   }
 
   function resetSettings() {
@@ -784,6 +850,8 @@
     nextBeat = 0;
     accents = [true, false, false, false];
     accentPreset.value = 'first';
+    subdiv = 1;
+    subdivSelect.value = '1';
     buildBeats();
     updateGroupings();
     setVolume(VOL_DEFAULT);
@@ -1007,6 +1075,9 @@ registerProcessor('sync-detector', SyncDetector);
     modeHostBtn.setAttribute('aria-pressed', String(syncMode === 'host'));
     modeFollowBtn.setAttribute('aria-pressed', String(syncMode === 'follow'));
     followBadgeEl.hidden = !locked;
+    subdivSelect.disabled = syncMode !== 'off';
+    subdivHint.hidden = syncMode === 'off';
+    buildBeats();
     renderAuto();
   }
 
@@ -1254,6 +1325,13 @@ registerProcessor('sync-detector', SyncDetector);
 
   accentPreset.addEventListener('change', () => applyAccentPreset(accentPreset.value));
 
+  subdivSelect.addEventListener('change', () => {
+    subdiv = Math.round(clampNum(subdivSelect.value, 1, 4, 1));
+    subdivSelect.value = String(subdiv);
+    persistSound();
+    buildBeats();
+  });
+
   Object.keys(groupBtns).forEach((key) => {
     groupBtns[key].addEventListener('click', () => applyGrouping(key));
   });
@@ -1363,6 +1441,7 @@ registerProcessor('sync-detector', SyncDetector);
       gain: Math.round(clampNum(o.gain, 0, 100, 80)),
       mute: Boolean(o.mute),
       solo: Boolean(o.solo),
+      subdiv: Math.round(clampNum(o.subdiv, 1, 4, 1)),
       filter: o.filter === 'strong' || o.filter === 'weak' ? o.filter : (o.strongOnly ? 'strong' : 'all'),
       accents: Array.from({ length: nn }, (_, i) => (src ? Boolean(src[i]) : i === 0)),
       nextIdx: 0,
@@ -1408,6 +1487,7 @@ registerProcessor('sync-detector', SyncDetector);
           gain: l.gain,
           mute: l.mute,
           solo: l.solo,
+          subdiv: l.subdiv,
           filter: l.filter,
           accents: Array.from({ length: n }, (_, i) => Boolean(l.accents[i])),
         };
@@ -1517,7 +1597,28 @@ registerProcessor('sync-detector', SyncDetector);
         const t = polyCycleStart + (j * polyCycleT) / l.n;
         if (t >= horizon) break;
         schedulePolyClick(k, l, j, t);
+        schedulePolySubs(k, l, j, t, polyCycleT / l.n);
         l.nextIdx++;
+      }
+    }
+  }
+
+  // Сабы слоя — между его вершинами; слышимость наследуется от родительской доли.
+  function schedulePolySubs(k, l, j, t, span) {
+    const sub = l.subdiv;
+    if (sub <= 1) return;
+    const accent = Boolean(l.accents[j]);
+    const audible = l.filter === 'all' || (l.filter === 'strong' ? accent : !accent);
+    const tone = POLY_TONES[k % POLY_TONES.length];
+    for (let s = 1; s < sub; s++) {
+      const ts = t + (s * span) / sub;
+      if (audible) {
+        playVoice(l.voice, 'sub', ts, { f: tone, dest: ensureLayerGain(l), layerId: l.id });
+        if (debug) dbgCounts.polySub++;
+      }
+      polyQueue.push({ kind: 'sub', layerId: l.id, k, j, s, n: l.n, subdiv: sub, time: ts, accent, audible });
+      if (debug) {
+        console.log('[poly] kind=sub layer', k + 1, 'parent', j, 's', s, 'filter=' + l.filter, 'audible=' + audible, 't', ts.toFixed(4));
       }
     }
   }
@@ -1534,6 +1635,7 @@ registerProcessor('sync-detector', SyncDetector);
         dest: ensureLayerGain(l),
         layerId: l.id,
       });
+      if (debug) dbgCounts[accent ? 'accent' : 'beat']++;
     }
     polyQueue.push({ kind: 'click', layerId: l.id, k, j, n: l.n, time: t, accent, audible, beat: beatIdx });
     if (polyModel === 'rhythm' && audible) {
@@ -1570,6 +1672,7 @@ registerProcessor('sync-detector', SyncDetector);
         const j = b % l.n;
         const accent = Boolean(l.accents[j]);
         if (schedulePolyClick(k, l, j, pmBeatTime, b) && accent) accented.push(k);
+        schedulePolySubs(k, l, j, pmBeatTime, 60 / bpm);
       }
       if (accented.length >= 2) {
         polyQueue.push({ kind: 'meeting', time: pmBeatTime, ks: accented, beat: b, window: pmWindowIdx });
@@ -1778,6 +1881,9 @@ registerProcessor('sync-detector', SyncDetector);
             '<span class="poly-n">' + n + '</span>' +
             '<button type="button" class="poly-step" data-d="1" aria-label="Слой ' + (k + 1) + ': больше долей">+</button>' +
           '</div>' +
+          '<select class="poly-subdiv" aria-label="Деление слоя ' + (k + 1) + '" title="Сабдивижены слоя: тихие удары между долями">' +
+            [1, 2, 3, 4].map((s) => '<option value="' + s + '"' + (s === l.subdiv ? ' selected' : '') + '>×' + s + '</option>').join('') +
+          '</select>' +
           '<span class="poly-implied"></span>' +
           '<select class="poly-voice" aria-label="Тембр слоя ' + (k + 1) + '">' +
             voiceOptionsHtml(l.voice) +
@@ -1809,6 +1915,13 @@ registerProcessor('sync-detector', SyncDetector);
           const cur = l.pendingN === null ? l.n : l.pendingN;
           setLayerN(l, cur + Number(b.dataset.d));
         });
+      });
+
+      const subSel = row.querySelector('.poly-subdiv');
+      subSel.addEventListener('change', () => {
+        l.subdiv = Math.round(clampNum(subSel.value, 1, 4, 1));
+        subSel.value = String(l.subdiv);
+        persistPoly();
       });
 
       const voiceSel = row.querySelector('.poly-voice');
@@ -2017,6 +2130,13 @@ registerProcessor('sync-detector', SyncDetector);
     return { x: g.cx + r * Math.cos(a), y: g.cy + r * Math.sin(a), a };
   }
 
+  // Позиция саб-удара s (1..subdiv-1) между вершинами j и j+1 на орбите слоя.
+  function subVertexPos(g, k, j, s, n, subdiv) {
+    const a = -Math.PI / 2 + (Math.PI * 2 * (j + s / subdiv)) / n;
+    const r = g.radii[k] !== undefined ? g.radii[k] : g.maxR * 0.6;
+    return { x: g.cx + r * Math.cos(a), y: g.cy + r * Math.sin(a) };
+  }
+
   // Кэш вершин: пересчёт только при смене n/состава слоёв или размера канваса.
   function polyVertices() {
     const key = polySize.w + ':' + polyLayers.map((l) => l.id + '/' + l.n).join(',');
@@ -2166,6 +2286,19 @@ registerProcessor('sync-detector', SyncDetector);
       polyVis.flashT = ev.time;
       polyCoinEl.textContent = coinLabel(0);
       updateMeetCountdown();
+      return;
+    }
+    if (ev.kind === 'sub') {
+      // Саб-удар: маленькое кольцо цвета слоя (или призрак, если родитель заглушён); маркер не трогаем.
+      const k = polyLayers.findIndex((l) => l.id === ev.layerId);
+      if (k === -1) return;
+      const p = subVertexPos(polyGeom(), k, ev.j, ev.s, ev.n, ev.subdiv);
+      const color = POLY_COLORS[k % POLY_COLORS.length];
+      if (!ev.audible) {
+        polyVis.effects.push({ type: 'ghost', x: p.x, y: p.y, t0: ev.time, color });
+      } else {
+        polyVis.effects.push({ type: 'pulse', x: p.x, y: p.y, t0: ev.time, color, accent: false, r0: 2, r1: 13, a0: 0.5, dur: 0.18 });
+      }
       return;
     }
     if (ev.kind === 'click') {
@@ -2362,6 +2495,17 @@ registerProcessor('sync-detector', SyncDetector);
           c.beginPath();
           c.arc(p.x, p.y, 8, 0, Math.PI * 2);
           c.stroke();
+        }
+      }
+      if (l.subdiv > 1) {
+        c.fillStyle = hexToRgba(color, 0.28);
+        for (let j = 0; j < n; j++) {
+          for (let s = 1; s < l.subdiv; s++) {
+            const p = subVertexPos(g, k, j, s, n, l.subdiv);
+            c.beginPath();
+            c.arc(p.x, p.y, 1.6, 0, Math.PI * 2);
+            c.fill();
+          }
         }
       }
       const m = polyVis ? polyVis.markers.get(l.id) : null;
@@ -2944,6 +3088,9 @@ registerProcessor('sync-detector', SyncDetector);
       geom: () => polyGeom(),
       vertex: (k, j, n) => vertexPos(polyGeom(), k, j, n),
       canvas: () => ({ w: polyCanvas.width, h: polyCanvas.height, dpr: polySize.dpr, cssW: polySize.w }),
+      counts: () => Object.assign({}, dbgCounts),
+      resetCounts: () => { dbgCounts.beat = 0; dbgCounts.accent = 0; dbgCounts.sub = 0; dbgCounts.polySub = 0; },
+      subdiv: () => ({ normal: subdiv, effective: effectiveSubdiv(), layers: polyLayers.map((l) => l.subdiv) }),
     };
   }
 
@@ -2952,6 +3099,7 @@ registerProcessor('sync-detector', SyncDetector);
   applyBpm(bpm, true);
   updateTransport();
   loadSound();
+  subdivSelect.value = String(subdiv);
   renderVolume();
   updateMuteUI();
   updateVoiceUI();
