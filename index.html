@@ -28,6 +28,41 @@
       <button type="button" class="mode-btn" id="modePoly" aria-pressed="false">Полиритм</button>
     </div>
 
+    <div class="mode-switch pc-switch" role="group" aria-label="Режим работы">
+      <button type="button" class="mode-btn" id="pcFree" aria-pressed="true">Свободно</button>
+      <button type="button" class="mode-btn" id="pcCtor" aria-pressed="false">Конструктор</button>
+    </div>
+
+    <section class="controls pc-panel" id="pcPanel" hidden aria-label="Конструктор паттернов">
+      <div class="pc-head-row">
+        <input type="text" id="pcName" class="pc-arr-name" maxlength="40" aria-label="Имя аранжировки">
+        <label class="pc-loop-label">Loop
+          <select id="pcLoop" aria-label="Режим повтора">
+            <option value="chain">По кругу</option>
+            <option value="section">Секция</option>
+            <option value="once">Один раз</option>
+          </select>
+        </label>
+        <span class="pc-total" id="pcTotal"></span>
+      </div>
+      <div class="pc-actions">
+        <button type="button" class="btn-small" id="pcAdd">+ Секция</button>
+        <button type="button" class="btn-small" id="pcSnap" title="Записать текущие слои/сетку в выбранную секцию">Записать текущие</button>
+        <button type="button" class="btn-small" id="pcExport">Экспорт JSON</button>
+        <button type="button" class="btn-small" id="pcImport">Импорт JSON</button>
+        <input type="file" id="pcImportFile" accept="application/json,.json" hidden>
+        <span class="pc-seeds">
+          <button type="button" class="btn-small" id="pcSeedWarmup">Разминка 90→120</button>
+          <button type="button" class="btn-small" id="pcSeedPoly">Поли-сет 4:3 / 7:8</button>
+          <button type="button" class="btn-small" id="pcSeedIntervals">Интервалы 4×4</button>
+        </span>
+      </div>
+      <div class="pc-table-wrap">
+        <div class="pc-table" id="pcTable"></div>
+      </div>
+      <p class="hint">Клик по строке — выбрать и загрузить в контролы; при игре — прыжок в начало секции. Ручка «#» — drag-reorder. Структура (такты/размер/BPM) применяется со следующей границы, акценты/деление/тембр — сразу.</p>
+    </section>
+
     <section class="display" aria-live="off">
       <div class="pulse-ring" id="pulseRing"></div>
       <div class="bpm" id="bpmDisplay">120</div>
@@ -214,6 +249,7 @@
     <button type="button" class="toast-undo" id="toastUndo">Отменить</button>
   </div>
 
+  <script src="./logic.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

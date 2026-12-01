@@ -405,6 +405,10 @@
       return;
     }
     const horizon = now + (document.hidden && !worker ? LOOKAHEAD_HIDDEN_S : LOOKAHEAD_S);
+    if (pcActive) {
+      scheduleConstructor(horizon);
+      return;
+    }
     if (polyMode) {
       schedulePoly(horizon);
       autoTick();
@@ -499,7 +503,9 @@
     running = true;
     timerOnPlay();
     visualQueue.length = 0;
-    if (polyMode) {
+    if (pcActive) {
+      startConstructor();
+    } else if (polyMode) {
       startPolyGrid();
     } else {
       nextBeat = 0;
@@ -566,6 +572,7 @@
       for (const m of polyVis.markers.values()) m.trail.length = 0;
       polyVis.frozenNow = ctx ? ctx.currentTime : 0;
     }
+    if (pcActive) pcUpdatePlayhead();
     updateTransport();
   }
 
@@ -586,6 +593,7 @@
     bpmDisplay.textContent = String(bpm);
     if (writeField) numberField.value = String(bpm);
     if (polyMode) renderPolyMeta();
+    if (pcActive) pcSyncSelected();
   }
 
   function followLocked() {
@@ -631,6 +639,7 @@
     accents[i] = !accents[i];
     accentPreset.value = 'custom';
     syncDots();
+    pcSyncSelected();
   }
 
   function applyAccentPreset(preset) {
@@ -638,6 +647,7 @@
       accents = accents.map((_, i) => preset === 'all' || (preset === 'first' && i === 0));
     }
     syncDots();
+    pcSyncSelected();
   }
 
   function applyGrouping(key) {
@@ -645,6 +655,7 @@
     accents = accents.map((_, i) => idxs.includes(i));
     accentPreset.value = 'custom';
     syncDots();
+    pcSyncSelected();
   }
 
   function updateGroupings() {
@@ -832,10 +843,23 @@
   }
 
   function persistSound() {
+    if (pcActive) { pcSyncSelected(); return; }
     lsSet(LS_SOUND, JSON.stringify({ volume, muted, voice, subdiv }));
   }
 
   function resetSettings() {
+    if (pcActive) {
+      const sec = pcSelectedSection();
+      if (sec) {
+        const fresh = Logic.normalizeSection({ id: sec.id, name: sec.name }, 4);
+        Object.assign(sec, fresh);
+        pcLoadSectionToControls(sec);
+        pcPersist();
+        pcRenderTable();
+      }
+      showToast('Секция сброшена к дефолтам', null);
+      return;
+    }
     if (syncMode === 'follow') {
       setVolume(VOL_DEFAULT);
       voice = 'click';
@@ -910,7 +934,7 @@
   }
 
   function autoTick() {
-    if (!autoEnabled || autoCapReached || !running) return;
+    if (pcActive || !autoEnabled || autoCapReached || !running) return;
     if (bpm >= autoCap) {
       autoCapReached = true;
       autoElapsedMs = 0;
@@ -940,6 +964,18 @@
   }
 
   function renderAuto() {
+    if (pcActive) {
+      autoFieldsEl.classList.add('disabled');
+      autoToggleEl.disabled = true;
+      autoNField.disabled = true;
+      autoMField.disabled = true;
+      autoCapField.disabled = true;
+      autoBadgeEl.hidden = true;
+      autoStatusEl.textContent = 'ramp живёт в секциях';
+      autoProgressEl.style.width = '0%';
+      return;
+    }
+    autoToggleEl.disabled = followLocked();
     const intervalMs = autoMinutes * 60000;
     const elapsed = autoElapsed();
     const remain = Math.max(0, intervalMs - elapsed);
@@ -1144,6 +1180,10 @@ registerProcessor('sync-detector', SyncDetector);
   }
 
   function startHost() {
+    if (pcActive) {
+      pcExit();
+      showToast('Конструктор выключен — синхронизация', null);
+    }
     if (polyMode) {
       exitPoly();
       showToast('Полиритм выключен — синхронизация', null);
@@ -1155,6 +1195,10 @@ registerProcessor('sync-detector', SyncDetector);
   }
 
   async function startFollow() {
+    if (pcActive) {
+      pcExit();
+      showToast('Конструктор выключен — синхронизация', null);
+    }
     if (polyMode) {
       exitPoly();
       showToast('Полиритм выключен — синхронизация', null);
@@ -1321,6 +1365,7 @@ registerProcessor('sync-detector', SyncDetector);
     buildBeats();
     updateGroupings();
     if (polyMode) renderPolyMeta();
+    pcSyncSelected();
   });
 
   accentPreset.addEventListener('change', () => applyAccentPreset(accentPreset.value));
@@ -1474,6 +1519,7 @@ registerProcessor('sync-detector', SyncDetector);
   }
 
   function persistPoly() {
+    if (pcActive) { pcSyncPolySnapshot(); return; }
     lsSet(LS_POLY, JSON.stringify({
       enabled: polyMode,
       model: polyModel,
@@ -1496,7 +1542,7 @@ registerProcessor('sync-detector', SyncDetector);
   }
 
   function enterPoly() {
-    if (polyMode) return;
+    if (pcActive || polyMode) return;
     if (syncMode !== 'off') {
       showToast('Полиритм недоступен при синхронизации — сначала «Стоп синхронизации»', null);
       return;
@@ -1517,7 +1563,7 @@ registerProcessor('sync-detector', SyncDetector);
   }
 
   function exitPoly() {
-    if (!polyMode) return;
+    if (pcActive || !polyMode) return;
     if (running) stop();
     polyMode = false;
     document.body.classList.remove('poly-on');
@@ -2629,8 +2675,22 @@ registerProcessor('sync-detector', SyncDetector);
     }
   }
 
-  modePolyBtn.addEventListener('click', enterPoly);
-  modeNormalBtn.addEventListener('click', exitPoly);
+  modePolyBtn.addEventListener('click', () => {
+    if (pcActive) {
+      const sec = pcSelectedSection();
+      if (sec && sec.mode !== 'poly') { sec.mode = 'poly'; if (!sec.polySnapshot) sec.polySnapshot = { model: 'rhythm', layers: [pcLayerSnap(4), pcLayerSnap(3)] }; pcLoadSectionToControls(sec); pcPersist(); pcRenderTable(); }
+      return;
+    }
+    enterPoly();
+  });
+  modeNormalBtn.addEventListener('click', () => {
+    if (pcActive) {
+      const sec = pcSelectedSection();
+      if (sec && sec.mode !== 'normal') { sec.mode = 'normal'; pcLoadSectionToControls(sec); pcPersist(); pcRenderTable(); }
+      return;
+    }
+    exitPoly();
+  });
   modelRhythmBtn.addEventListener('click', () => setPolyModel('rhythm'));
   modelMeterBtn.addEventListener('click', () => setPolyModel('meter'));
   polyAddBtn.addEventListener('click', addPolyLayer);
@@ -2839,6 +2899,11 @@ registerProcessor('sync-detector', SyncDetector);
       persistPoly();
     } else if (target && target.voice === 'normal') {
       setVoice('kit:' + kit.id, false);
+    } else if (target && target.pcSec) {
+      target.pcSec.voice = 'kit:' + kit.id;
+      if (target.pcSec.id === pcSelectedId) { voice = target.pcSec.voice; updateVoiceUI(); }
+      pcPersist();
+      pcRenderTable();
     }
     previewKit(kit);
     if (debug) console.log('[sample] loaded', kit.name, buf.duration.toFixed(3), 's');
@@ -2987,6 +3052,13 @@ registerProcessor('sync-detector', SyncDetector);
       const l = polyLayers[k];
       if (sel && l) sel.innerHTML = voiceOptionsHtml(l.voice);
     });
+    if (pcActive && pcArr) {
+      for (const sec of pcArr.sections) {
+        if (sec.voice.indexOf('kit:') === 0 && !kitOf(sec.voice)) sec.voice = 'click';
+        if (sec.polySnapshot) for (const l of sec.polySnapshot.layers) if (l.voice.indexOf('kit:') === 0 && !kitOf(l.voice)) l.voice = 'click';
+      }
+      pcRenderTable();
+    }
   }
 
   async function loadKits() {
@@ -3055,6 +3127,706 @@ registerProcessor('sync-detector', SyncDetector);
     setVoice(voiceCustomSelect.value === '' ? 'click' : voiceCustomSelect.value, true);
   });
 
+  // --- Конструктор паттернов: аранжировка из секций, играется по цепочке ---
+
+  const Logic = window.Logic;
+  const LS_PC = 'metronome.pattern';
+  const pcPanelEl = document.getElementById('pcPanel');
+  const pcTableEl = document.getElementById('pcTable');
+  const pcToggleFree = document.getElementById('pcFree');
+  const pcToggleCtor = document.getElementById('pcCtor');
+  const pcAddBtn = document.getElementById('pcAdd');
+  const pcSnapBtn = document.getElementById('pcSnap');
+  const pcLoopSelect = document.getElementById('pcLoop');
+  const pcNameField = document.getElementById('pcName');
+  const pcTotalEl = document.getElementById('pcTotal');
+  const pcExportBtn = document.getElementById('pcExport');
+  const pcImportBtn = document.getElementById('pcImport');
+  const pcImportFile = document.getElementById('pcImportFile');
+  const pcSeedWarmup = document.getElementById('pcSeedWarmup');
+  const pcSeedPoly = document.getElementById('pcSeedPoly');
+  const pcSeedIntervals = document.getElementById('pcSeedIntervals');
+
+  let pcActive = false;
+  let pcArr = null;
+  let pcSelectedId = null;
+  let pcIdSeq = 0;
+  let pcSecIdx = 0;
+  let pcBarIdx = 0;
+  let pcBeatIdx = 0;
+  let pcNextTime = 0;
+  let pcBarBpm = 120;
+  let pcBarMeter = 4;
+  let pcFreeStash = null;
+
+  function pcGenId() {
+    return 's' + (++pcIdSeq) + '-' + Date.now().toString(36);
+  }
+
+  function pcMakeSection(partial) {
+    const sec = Logic.normalizeSection(partial, beatsPerMeasure);
+    sec.id = (partial && partial.id) || pcGenId();
+    if (sec.mode === 'poly' && !sec.polySnapshot) {
+      sec.polySnapshot = { model: 'rhythm', layers: [pcLayerSnap(4), pcLayerSnap(3)] };
+    }
+    return sec;
+  }
+
+  function pcLayerSnap(n, opts) {
+    const o = opts || {};
+    return {
+      n, voice: o.voice || 'click', gain: o.gain === undefined ? 80 : o.gain,
+      mute: Boolean(o.mute), solo: Boolean(o.solo), subdiv: o.subdiv || 1,
+      filter: o.filter || 'all',
+      accents: Array.isArray(o.accents) ? o.accents.slice() : Array.from({ length: n }, (_, i) => i === 0),
+    };
+  }
+
+  function pcSnapshotLayers() {
+    return {
+      model: polyModel,
+      layers: polyLayers.map((l) => pcLayerSnap(l.pendingN === null ? l.n : l.pendingN, l)),
+    };
+  }
+
+  function pcSelectedSection() {
+    return pcArr ? pcArr.sections.find((s) => s.id === pcSelectedId) || null : null;
+  }
+
+  function pcSeeds() {
+    return {
+      warmup: {
+        name: 'Разминка 90→120', loop: 'chain',
+        sections: [pcMakeSection({ name: 'Разминка', bars: 8, meter: 4, bpmFrom: 90, bpmTo: 120, subdiv: 1, mode: 'normal' })],
+      },
+      poly: {
+        name: 'Поли-сет 4:3 / 7:8', loop: 'chain',
+        sections: [
+          pcMakeSection({ name: '4:3', bars: 4, meter: 4, bpmFrom: 120, bpmTo: 120, mode: 'poly', polySnapshot: { model: 'rhythm', layers: [pcLayerSnap(4), pcLayerSnap(3)] } }),
+          pcMakeSection({ name: '7:8', bars: 4, meter: 7, bpmFrom: 120, bpmTo: 120, mode: 'poly', polySnapshot: { model: 'rhythm', layers: [pcLayerSnap(7), pcLayerSnap(8)] } }),
+        ],
+      },
+      intervals: {
+        name: 'Интервалы 4×4', loop: 'chain',
+        sections: [1, 2, 3, 4].map((s, i) => pcMakeSection({ name: 'Сет ' + s, bars: 4, meter: 4, bpmFrom: 120, bpmTo: 120, subdiv: s, mode: 'normal', accents: Logic.accentsFromPreset('first', 4) })),
+      },
+    };
+  }
+
+  function pcDefaultArr() {
+    return pcSeeds().warmup;
+  }
+
+  function pcLoad() {
+    let arr = null;
+    try {
+      const raw = JSON.parse(localStorage.getItem(LS_PC) || 'null');
+      if (raw) {
+        const v = Logic.validateArrangement(raw);
+        if (v.ok) arr = v.value;
+      }
+    } catch (err) { /* останутся дефолты */ }
+    pcArr = arr || pcDefaultArr();
+    pcSelectedId = pcArr.sections.length ? pcArr.sections[0].id : null;
+    pcLoopSelect.value = pcArr.loop;
+    pcNameField.value = pcArr.name;
+  }
+
+  function pcPersist() {
+    if (!pcArr) return;
+    lsSet(LS_PC, JSON.stringify(pcArr));
+  }
+
+  function fmtDur(s) {
+    const m = Math.floor(s / 60);
+    const sec = Math.round(s % 60);
+    return m + ':' + String(sec).padStart(2, '0');
+  }
+
+  function pcRenderTable() {
+    if (!pcArr) return;
+    pcTableEl.textContent = '';
+    const head = document.createElement('div');
+    head.className = 'pc-row pc-head';
+    head.innerHTML =
+      '<span class="pc-c-num">#</span><span class="pc-c-name">Имя</span><span class="pc-c-bars">Такты</span>' +
+      '<span class="pc-c-meter">Размер</span><span class="pc-c-bpm">BPM от→до</span><span class="pc-c-sub">Деление</span>' +
+      '<span class="pc-c-acc">Акценты</span><span class="pc-c-voice">Тембр</span><span class="pc-c-mode">Режим</span>' +
+      '<span class="pc-c-time">Время</span><span class="pc-c-act">Действия</span>';
+    pcTableEl.appendChild(head);
+    pcArr.sections.forEach((sec, idx) => {
+      const row = document.createElement('div');
+      row.className = 'pc-row' + (sec.id === pcSelectedId ? ' selected' : '');
+      row.dataset.id = sec.id;
+      row.draggable = true;
+      const dur = Logic.sectionDuration(sec);
+      row.innerHTML =
+        '<span class="pc-c-num pc-handle" title="Перетащить">' + (idx + 1) + '</span>' +
+        '<span class="pc-c-name"><input type="text" class="pc-name" maxlength="40" value="' + escapeHtml(sec.name) + '" aria-label="Имя секции"></span>' +
+        '<span class="pc-c-bars"><span class="pc-stepper"><button type="button" class="pc-step" data-d="-1">−</button><b class="pc-bars">' + sec.bars + '</b><button type="button" class="pc-step" data-d="1">+</button></span></span>' +
+        '<span class="pc-c-meter"><select class="pc-meter">' + Logic.METERS.map((m) => '<option value="' + m + '"' + (m === sec.meter ? ' selected' : '') + '>' + m + '/4</option>').join('') + '</select></span>' +
+        '<span class="pc-c-bpm"><input type="number" class="pc-bpm-from" min="30" max="240" value="' + sec.bpmFrom + '" aria-label="BPM от"><i>→</i><input type="number" class="pc-bpm-to" min="30" max="240" value="' + sec.bpmTo + '" aria-label="BPM до"></span>' +
+        '<span class="pc-c-sub"><select class="pc-sub">' + [1, 2, 3, 4].map((s) => '<option value="' + s + '"' + (s === sec.subdiv ? ' selected' : '') + '>×' + s + '</option>').join('') + '</select></span>' +
+        '<span class="pc-c-acc"><span class="pc-acc"></span></span>' +
+        '<span class="pc-c-voice"><select class="pc-voice">' + voiceOptionsHtml(sec.voice) + '</select></span>' +
+        '<span class="pc-c-mode"><button type="button" class="pc-mode-chip" aria-pressed="' + (sec.mode === 'poly') + '">' + (sec.mode === 'poly' ? 'Поли' : 'Обычный') + '</button></span>' +
+        '<span class="pc-c-time">' + fmtDur(dur) + '</span>' +
+        '<span class="pc-c-act">' +
+          '<button type="button" class="pc-act pc-dup" title="Дублировать">⧉</button>' +
+          '<button type="button" class="pc-act pc-up" title="Вверх">↑</button>' +
+          '<button type="button" class="pc-act pc-down" title="Вниз">↓</button>' +
+          '<button type="button" class="pc-act pc-del" title="Удалить">✕</button>' +
+        '</span>' +
+        '<span class="pc-progress"><span class="pc-progress-fill"></span><span class="pc-progress-text"></span></span>';
+      const accBox = row.querySelector('.pc-acc');
+      sec.accents.forEach((a, j) => {
+        const d = document.createElement('button');
+        d.type = 'button';
+        d.className = 'pc-acc-dot' + (a ? ' accent' : '');
+        d.setAttribute('aria-label', 'Акцент доли ' + (j + 1));
+        d.addEventListener('click', (e) => {
+          e.stopPropagation();
+          sec.accents[j] = !sec.accents[j];
+          if (sec.id === pcSelectedId) { accents = sec.accents.slice(); accentPreset.value = Logic.accentPresetOf(accents); syncDots(); }
+          pcPersist(); pcRenderTable();
+        });
+        accBox.appendChild(d);
+      });
+      row.addEventListener('click', () => pcSelectSection(sec.id, running));
+      row.querySelector('.pc-name').addEventListener('click', (e) => e.stopPropagation());
+      row.querySelector('.pc-name').addEventListener('change', (e) => {
+        sec.name = e.target.value.trim() || sec.name;
+        pcPersist(); pcRenderTable();
+      });
+      row.querySelectorAll('.pc-step').forEach((b) => b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        sec.bars = Math.round(Logic.clampNum(sec.bars + Number(b.dataset.d), 1, 64, sec.bars));
+        pcPersist(); pcRenderTable();
+      }));
+      row.querySelector('.pc-meter').addEventListener('change', (e) => {
+        e.stopPropagation();
+        sec.meter = Number(e.target.value);
+        sec.accents = Array.from({ length: sec.meter }, (_, i) => Boolean(sec.accents[i]));
+        if (sec.id === pcSelectedId) pcLoadSectionToControls(sec);
+        pcPersist(); pcRenderTable();
+      });
+      const bf = row.querySelector('.pc-bpm-from');
+      const bt = row.querySelector('.pc-bpm-to');
+      bf.addEventListener('change', (e) => {
+        e.stopPropagation();
+        sec.bpmFrom = Math.round(Logic.clampNum(e.target.value, 30, 240, sec.bpmFrom));
+        if (sec.bpmTo < sec.bpmFrom) sec.bpmTo = sec.bpmFrom;
+        if (sec.id === pcSelectedId) { bpm = sec.bpmFrom; applyBpm(bpm, true); }
+        pcPersist(); pcRenderTable();
+      });
+      bt.addEventListener('change', (e) => {
+        e.stopPropagation();
+        sec.bpmTo = Math.round(Logic.clampNum(e.target.value, 30, 240, sec.bpmTo));
+        pcPersist(); pcRenderTable();
+      });
+      row.querySelector('.pc-sub').addEventListener('change', (e) => {
+        e.stopPropagation();
+        sec.subdiv = Math.round(Logic.clampNum(e.target.value, 1, 4, sec.subdiv));
+        if (sec.id === pcSelectedId) { subdiv = sec.subdiv; subdivSelect.value = String(subdiv); buildBeats(); }
+        pcPersist(); pcRenderTable();
+      });
+      row.querySelector('.pc-voice').addEventListener('change', (e) => {
+        e.stopPropagation();
+        if (e.target.value === '__load') { e.target.value = sec.voice; openSamplePicker({ pcSec: sec }); return; }
+        sec.voice = VOICES[e.target.value] || kitOf(e.target.value) ? e.target.value : 'click';
+        if (sec.id === pcSelectedId) { voice = sec.voice; updateVoiceUI(); }
+        pcPersist(); pcRenderTable();
+      });
+      row.querySelector('.pc-mode-chip').addEventListener('click', (e) => {
+        e.stopPropagation();
+        sec.mode = sec.mode === 'poly' ? 'normal' : 'poly';
+        if (sec.mode === 'poly' && !sec.polySnapshot) sec.polySnapshot = { model: 'rhythm', layers: [pcLayerSnap(4), pcLayerSnap(3)] };
+        if (sec.id === pcSelectedId) pcLoadSectionToControls(sec);
+        pcPersist(); pcRenderTable();
+      });
+      row.querySelector('.pc-dup').addEventListener('click', (e) => { e.stopPropagation(); pcDuplicate(sec.id); });
+      row.querySelector('.pc-up').addEventListener('click', (e) => { e.stopPropagation(); pcMove(sec.id, -1); });
+      row.querySelector('.pc-down').addEventListener('click', (e) => { e.stopPropagation(); pcMove(sec.id, 1); });
+      row.querySelector('.pc-del').addEventListener('click', (e) => { e.stopPropagation(); pcDelete(sec.id); });
+      row.addEventListener('dragstart', (e) => {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', sec.id);
+        row.classList.add('dragging');
+      });
+      row.addEventListener('dragend', () => row.classList.remove('dragging'));
+      row.addEventListener('dragover', (e) => { e.preventDefault(); row.classList.add('drop-hint'); });
+      row.addEventListener('dragleave', () => row.classList.remove('drop-hint'));
+      row.addEventListener('drop', (e) => {
+        e.preventDefault();
+        row.classList.remove('drop-hint');
+        const fromId = e.dataTransfer.getData('text/plain');
+        if (fromId && fromId !== sec.id) pcReorder(fromId, sec.id);
+      });
+      pcTableEl.appendChild(row);
+    });
+    pcTotalEl.textContent = 'Итого: ' + fmtDur(Logic.arrangementDuration(pcArr.sections)) + ' · ' + pcArr.sections.length + ' секц.';
+    pcUpdatePlayhead();
+  }
+
+  function pcUpdatePlayhead() {
+    if (!pcArr) return;
+    const playingId = running && pcActive && pcArr.sections[pcSecIdx] ? pcArr.sections[pcSecIdx].id : null;
+    Array.from(pcTableEl.children).forEach((row) => {
+      if (!row.dataset.id) return;
+      const isPlay = row.dataset.id === playingId;
+      row.classList.toggle('playing', isPlay);
+      const fill = row.querySelector('.pc-progress-fill');
+      const text = row.querySelector('.pc-progress-text');
+      if (isPlay) {
+        const sec = pcArr.sections[pcSecIdx];
+        const pct = Math.min(100, ((pcBarIdx + (polyMode ? 0 : pcBeatIdx / Math.max(1, pcBarMeter))) / Math.max(1, sec.bars)) * 100);
+        if (fill) fill.style.width = pct + '%';
+        if (text) text.textContent = 'такт ' + Math.min(sec.bars, pcBarIdx + 1) + ' из ' + sec.bars;
+      } else {
+        if (fill) fill.style.width = '0%';
+        if (text) text.textContent = '';
+      }
+    });
+  }
+
+  function pcSelectSection(id, jump) {
+    const idx = pcArr.sections.findIndex((s) => s.id === id);
+    if (idx === -1) return;
+    pcSelectedId = id;
+    const sec = pcArr.sections[idx];
+    pcLoadSectionToControls(sec);
+    if (jump && running) pcJumpTo(idx);
+    pcRenderTable();
+  }
+
+  function pcLoadSectionToControls(sec) {
+    pcSelectedId = sec.id;
+    beatsPerMeasure = sec.meter;
+    meterSelect.value = String(sec.meter);
+    accents = sec.accents.slice();
+    accentPreset.value = Logic.accentPresetOf(accents);
+    subdiv = sec.subdiv;
+    subdivSelect.value = String(subdiv);
+    voice = sec.voice;
+    updateVoiceUI();
+    bpm = sec.bpmFrom;
+    slider.value = String(bpm);
+    numberField.value = String(bpm);
+    bpmDisplay.textContent = String(bpm);
+    updateGroupings();
+    pcApplyScene(sec);
+  }
+
+  function pcApplyScene(sec) {
+    const isPoly = sec.mode === 'poly';
+    polyMode = isPoly;
+    document.body.classList.toggle('poly-on', isPoly);
+    modeNormalBtn.setAttribute('aria-pressed', String(!isPoly));
+    modePolyBtn.setAttribute('aria-pressed', String(isPoly));
+    polySceneEl.hidden = !isPoly;
+    polyPanelEl.hidden = !isPoly;
+    if (isPoly) {
+      const snap = sec.polySnapshot || { model: 'rhythm', layers: [pcLayerSnap(4), pcLayerSnap(3)] };
+      polyModel = snap.model === 'meter' ? 'meter' : 'rhythm';
+      polyLayers = (snap.layers || []).map((l) => makePolyLayer(l.n, l));
+      if (!polyLayers.length) polyLayers = defaultPolyLayers();
+      modelRhythmBtn.setAttribute('aria-pressed', String(polyModel === 'rhythm'));
+      modelMeterBtn.setAttribute('aria-pressed', String(polyModel === 'meter'));
+      buildPolyRows();
+      renderPolyMeta();
+      resetPolyVis();
+      sizePolyCanvas();
+      startPolyLoop();
+    } else {
+      stopPolyLoop();
+      for (const l of polyLayers) if (l.gainNode) { l.gainNode.disconnect(); l.gainNode = null; }
+      polyQueue.length = 0;
+      polyScheduled.length = 0;
+      buildBeats();
+    }
+  }
+
+  // Оптимистичная запись живых контролов в выбранную секцию.
+  function pcSyncSelected() {
+    if (!pcActive) return;
+    const sec = pcSelectedSection();
+    if (!sec) return;
+    if (sec.mode === 'poly') {
+      sec.polySnapshot = pcSnapshotLayers();
+    } else {
+      sec.meter = beatsPerMeasure;
+      sec.accents = accents.slice();
+      sec.subdiv = subdiv;
+      sec.voice = voice;
+      const wasConst = sec.bpmFrom === sec.bpmTo;
+      sec.bpmFrom = bpm;
+      if (wasConst) sec.bpmTo = bpm;
+    }
+    pcPersist();
+    pcRenderTable();
+  }
+
+  function pcSyncPolySnapshot() {
+    const sec = pcSelectedSection();
+    if (sec && sec.mode === 'poly') { sec.polySnapshot = pcSnapshotLayers(); pcPersist(); pcRenderTable(); }
+  }
+
+  function pcAddSection() {
+    const sec = pcMakeSection({ name: 'Секция ' + (pcArr.sections.length + 1), bars: 4, meter: beatsPerMeasure, bpmFrom: bpm, bpmTo: bpm, subdiv, mode: polyMode ? 'poly' : 'normal', accents: accents.slice(), voice, polySnapshot: polyMode ? pcSnapshotLayers() : null });
+    pcArr.sections.push(sec);
+    pcSelectedId = sec.id;
+    pcPersist(); pcRenderTable();
+  }
+
+  function pcDuplicate(id) {
+    const idx = pcArr.sections.findIndex((s) => s.id === id);
+    if (idx === -1) return;
+    const copy = JSON.parse(JSON.stringify(pcArr.sections[idx]));
+    copy.id = pcGenId();
+    copy.name = (copy.name + ' (копия)').slice(0, 40);
+    pcArr.sections.splice(idx + 1, 0, copy);
+    pcPersist(); pcRenderTable();
+  }
+
+  function pcMove(id, dir) {
+    const idx = pcArr.sections.findIndex((s) => s.id === id);
+    const j = idx + dir;
+    if (idx === -1 || j < 0 || j >= pcArr.sections.length) return;
+    const [s] = pcArr.sections.splice(idx, 1);
+    pcArr.sections.splice(j, 0, s);
+    pcPersist(); pcRenderTable();
+  }
+
+  function pcReorder(fromId, toId) {
+    const from = pcArr.sections.findIndex((s) => s.id === fromId);
+    const to = pcArr.sections.findIndex((s) => s.id === toId);
+    if (from === -1 || to === -1) return;
+    const [s] = pcArr.sections.splice(from, 1);
+    pcArr.sections.splice(to, 0, s);
+    pcPersist(); pcRenderTable();
+  }
+
+  function pcDelete(id) {
+    const idx = pcArr.sections.findIndex((s) => s.id === id);
+    if (idx === -1) return;
+    const [removed] = pcArr.sections.splice(idx, 1);
+    if (pcSelectedId === id) pcSelectedId = pcArr.sections.length ? pcArr.sections[Math.min(idx, pcArr.sections.length - 1)].id : null;
+    if (running && pcSecIdx === idx) { stop(); }
+    else if (running && pcSecIdx > idx) pcSecIdx--;
+    pcPersist(); pcRenderTable();
+    showToast('Секция «' + removed.name + '» удалена', () => {
+      pcArr.sections.splice(Math.min(idx, pcArr.sections.length), 0, removed);
+      pcPersist(); pcRenderTable();
+    });
+  }
+
+  function pcApplySeed(key) {
+    if (running) stop();
+    pcArr = pcSeeds()[key];
+    pcSelectedId = pcArr.sections[0].id;
+    pcLoopSelect.value = pcArr.loop;
+    pcNameField.value = pcArr.name;
+    pcLoadSectionToControls(pcArr.sections[0]);
+    pcPersist(); pcRenderTable();
+    showToast('Пресет загружен', null);
+  }
+
+  function pcExport() {
+    const blob = new Blob([JSON.stringify(pcArr, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = (pcArr.name || 'arrangement') + '.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function pcImport(file) {
+    if (!file) return;
+    let raw;
+    try { raw = JSON.parse(await file.text()); } catch (err) { showToast('Битый JSON-файл', null); return; }
+    const v = Logic.validateArrangement(raw);
+    if (!v.ok) { showToast('Импорт отклонён: ' + v.error, null); return; }
+    if (running) stop();
+    pcArr = v.value;
+    pcArr.sections.forEach((s) => { if (s.mode === 'poly' && s.polySnapshot) s.polySnapshot.layers.forEach((l) => { if (!kitOf(l.voice) && !VOICES[l.voice]) l.voice = 'click'; }); if (!kitOf(s.voice) && !VOICES[s.voice]) s.voice = 'click'; });
+    pcSelectedId = pcArr.sections.length ? pcArr.sections[0].id : null;
+    pcLoopSelect.value = pcArr.loop;
+    pcNameField.value = pcArr.name;
+    if (pcArr.sections.length) pcLoadSectionToControls(pcArr.sections[0]);
+    pcPersist(); pcRenderTable();
+    showToast('Аранжировка импортирована', null);
+  }
+
+  function pcStashFree() {
+    pcFreeStash = {
+      bpm, beatsPerMeasure, accents: accents.slice(), subdiv, voice, volume, muted,
+      polyMode, polyModel, polyLcmOn, polyTrailsOn,
+      polyLayers: polyLayers.map((l) => pcLayerSnap(l.pendingN === null ? l.n : l.pendingN, l)),
+    };
+  }
+
+  function pcRestoreFree() {
+    const s = pcFreeStash;
+    if (!s) return;
+    bpm = s.bpm; beatsPerMeasure = s.beatsPerMeasure; accents = s.accents.slice();
+    subdiv = s.subdiv; voice = s.voice; volume = s.volume; muted = s.muted;
+    polyModel = s.polyModel; polyLcmOn = s.polyLcmOn; polyTrailsOn = s.polyTrailsOn;
+    polyLayers = s.polyLayers.map((l) => makePolyLayer(l.n, l));
+    polyMode = s.polyMode;
+    meterSelect.value = String(beatsPerMeasure);
+    accentPreset.value = Logic.accentPresetOf(accents);
+    subdivSelect.value = String(subdiv);
+    polyLcmToggle.checked = polyLcmOn;
+    polyTrailsToggle.checked = polyTrailsOn;
+    applyBpm(bpm, true);
+    updateVoiceUI(); renderVolume(); updateMuteUI(); updateGroupings();
+    document.body.classList.toggle('poly-on', polyMode);
+    polySceneEl.hidden = !polyMode;
+    polyPanelEl.hidden = !polyMode;
+    modeNormalBtn.setAttribute('aria-pressed', String(!polyMode));
+    modePolyBtn.setAttribute('aria-pressed', String(polyMode));
+    if (polyMode) { buildPolyRows(); renderPolyMeta(); resetPolyVis(); sizePolyCanvas(); startPolyLoop(); }
+    else { stopPolyLoop(); buildBeats(); }
+    pcFreeStash = null;
+  }
+
+  function pcEnter() {
+    if (pcActive) return;
+    if (syncMode !== 'off') { showToast('Конструктор недоступен при синхронизации — сначала «Стоп синхронизации»', null); return; }
+    if (running) stop();
+    pcStashFree();
+    pcActive = true;
+    document.body.classList.add('pc-on');
+    pcPanelEl.hidden = false;
+    pcToggleFree.setAttribute('aria-pressed', 'false');
+    pcToggleCtor.setAttribute('aria-pressed', 'true');
+    if (!pcArr) pcLoad();
+    pcLoopSelect.value = pcArr.loop;
+    pcNameField.value = pcArr.name;
+    const sec = pcSelectedSection() || pcArr.sections[0];
+    if (sec) pcLoadSectionToControls(sec);
+    pcRenderTable();
+    renderAuto();
+    pcPersist();
+  }
+
+  function pcExit() {
+    if (!pcActive) return;
+    if (running) stop();
+    pcActive = false;
+    document.body.classList.remove('pc-on');
+    pcPanelEl.hidden = true;
+    pcToggleFree.setAttribute('aria-pressed', 'true');
+    pcToggleCtor.setAttribute('aria-pressed', 'false');
+    pcRestoreFree();
+    renderAuto();
+  }
+
+  // --- Воспроизведение конструктора ---
+
+  function pcCaptureBar() {
+    const sec = pcArr.sections[pcSecIdx];
+    pcBarMeter = sec.meter;
+    pcBarBpm = Logic.bpmForBar(pcBarIdx, sec.bars, sec.bpmFrom, sec.bpmTo);
+    bpmDisplay.textContent = String(Math.round(pcBarBpm));
+    if (debug) console.log('[pc] bar', pcBarIdx, 'bpm', pcBarBpm.toFixed(1), 'sec', pcSecIdx);
+  }
+
+  function startConstructor() {
+    if (!pcArr.sections.length) { showToast('Добавьте секцию', null); running = false; updateTransport(); return; }
+    pcSecIdx = Math.max(0, pcArr.sections.findIndex((s) => s.id === pcSelectedId));
+    pcBarIdx = 0; pcBeatIdx = 0;
+    const sec = pcArr.sections[pcSecIdx];
+    pcLoadSectionToControls(sec);
+    pcCaptureBar();
+    const t0 = ctx.currentTime + 0.06;
+    if (sec.mode === 'poly') {
+      polyScheduled.length = 0; polyQueue.length = 0;
+      for (const l of polyLayers) { if (l.pendingN !== null) { l.n = l.pendingN; l.pendingN = null; } l.nextIdx = 0; l.startSeq = 0; }
+      resetPolyVis();
+      if (polyModel === 'meter') { pmBeatTime = t0; pmBeatIdx = 0; pmWindowIdx = -1; pmWindowStart = t0; pmWindowBeats = Math.max(1, polyLcm()); }
+      else { polyCycleStart = t0; polyCycleT = pcBarMeter * 60 / pcBarBpm; polyCycleSeq = 0; polyQueue.push({ kind: 'cycle', time: t0, T: polyCycleT, seq: 0 }); }
+      startPolyLoop();
+    } else {
+      pcNextTime = t0;
+    }
+    startTimer();
+    scheduler();
+    requestAnimationFrame(visualLoop);
+    pcUpdatePlayhead();
+    if (debug) console.log('[pc] start section', pcSecIdx, sec.name);
+  }
+
+  function pcAdvanceSection(boundary) {
+    const next = Logic.nextSectionIndex(pcSecIdx, pcArr.sections.length, pcArr.loop);
+    if (next === -1) {
+      if (debug) console.log('[pc] arrangement end (once)');
+      stop();
+      showToast('Аранжировка завершена', null);
+      return;
+    }
+    pcSecIdx = next; pcBarIdx = 0; pcBeatIdx = 0;
+    const sec = pcArr.sections[next];
+    pcLoadSectionToControls(sec);
+    pcCaptureBar();
+    if (sec.mode === 'poly') {
+      polyScheduled.length = 0;
+      for (const l of polyLayers) { if (l.pendingN !== null) { l.n = l.pendingN; l.pendingN = null; } l.nextIdx = 0; }
+      if (polyModel === 'meter') { pmBeatTime = boundary; pmBeatIdx = 0; pmWindowIdx = -1; pmWindowStart = boundary; pmWindowBeats = Math.max(1, polyLcm()); }
+      else { polyCycleStart = boundary; polyCycleT = pcBarMeter * 60 / pcBarBpm; polyCycleSeq++; for (const l of polyLayers) l.startSeq = polyCycleSeq; polyQueue.push({ kind: 'cycle', time: boundary, T: polyCycleT, seq: polyCycleSeq }); }
+      startPolyLoop();
+    } else {
+      stopPolyLoop();
+      pcNextTime = boundary;
+    }
+    pcUpdatePlayhead();
+    if (debug) console.log('[pc] section', next, sec.name, 'bpm', pcBarBpm.toFixed(1), 'loop', pcArr.loop);
+  }
+
+  function pcJumpTo(idx) {
+    cancelPendingClicks();
+    polyQueue.length = 0; polyScheduled.length = 0;
+    pcSecIdx = idx; pcBarIdx = 0; pcBeatIdx = 0;
+    const sec = pcArr.sections[idx];
+    pcLoadSectionToControls(sec);
+    pcCaptureBar();
+    const t0 = ctx.currentTime + 0.06;
+    if (sec.mode === 'poly') {
+      for (const l of polyLayers) { if (l.pendingN !== null) { l.n = l.pendingN; l.pendingN = null; } l.nextIdx = 0; l.startSeq = 0; }
+      resetPolyVis();
+      if (polyModel === 'meter') { pmBeatTime = t0; pmBeatIdx = 0; pmWindowIdx = -1; pmWindowStart = t0; pmWindowBeats = Math.max(1, polyLcm()); }
+      else { polyCycleStart = t0; polyCycleT = pcBarMeter * 60 / pcBarBpm; polyCycleSeq = 0; polyQueue.push({ kind: 'cycle', time: t0, T: polyCycleT, seq: 0 }); }
+      startPolyLoop();
+    } else {
+      pcNextTime = t0;
+    }
+    scheduler();
+    pcUpdatePlayhead();
+    if (debug) console.log('[pc] jump section', idx, sec.name);
+  }
+
+  function scheduleConstructor(horizon) {
+    if (polyMode) scheduleConstructorPoly(horizon);
+    else scheduleConstructorNormal(horizon);
+  }
+
+  function scheduleConstructorNormal(horizon) {
+    while (pcNextTime < horizon) {
+      const sec = pcArr.sections[pcSecIdx];
+      const accent = Boolean(sec.accents[pcBeatIdx]);
+      const sub = syncMode === 'off' ? sec.subdiv : 1;
+      playVoice(sec.voice, accent ? 'accent' : 'beat', pcNextTime);
+      visualQueue.push({ kind: 'beat', beat: pcBeatIdx, time: pcNextTime, accent });
+      if (debug) dbgCounts[accent ? 'accent' : 'beat']++;
+      if (sub > 1) {
+        const spb = 60 / pcBarBpm;
+        for (let k = 1; k < sub; k++) {
+          const ts = pcNextTime + (k * spb) / sub;
+          playVoice(sec.voice, 'sub', ts);
+          visualQueue.push({ kind: 'sub', beat: pcBeatIdx, k, time: ts });
+          if (debug) { dbgCounts.sub++; console.log('[sub] kind=sub parent=beat beat', pcBeatIdx, 'k', k, 'layer', '-', 'audible', true, 't', ts.toFixed(4)); }
+        }
+      }
+      pcNextTime += 60 / pcBarBpm;
+      pcBeatIdx++;
+      if (pcBeatIdx >= pcBarMeter) {
+        pcBeatIdx = 0;
+        pcBarIdx++;
+        if (pcBarIdx >= sec.bars) {
+          const boundary = pcNextTime;
+          pcAdvanceSection(boundary);
+          if (!running) return;
+          if (polyMode) { scheduleConstructorPoly(horizon); return; }
+        } else {
+          pcCaptureBar();
+        }
+        pcUpdatePlayhead();
+      }
+    }
+  }
+
+  function scheduleConstructorPoly(horizon) {
+    const now = ctx.currentTime;
+    for (let i = polyQueue.length - 1; i >= 0; i--) {
+      if (polyQueue[i].time < now - 0.1) {
+        const ev = polyQueue.splice(i, 1)[0];
+        if (ev.kind === 'cycle' || ev.kind === 'window') applyPolyEvent(ev, now);
+      }
+    }
+    if (polyModel === 'meter') {
+      while (pmBeatTime < horizon) {
+        const sec = pcArr.sections[pcSecIdx];
+        const b = pmBeatIdx;
+        const m = Math.max(1, polyLcm());
+        if (b % m === 0) { pmWindowIdx++; pmWindowStart = pmBeatTime; pmWindowBeats = m; polyQueue.push({ kind: 'window', time: pmBeatTime, beats: m, idx: pmWindowIdx }); }
+        for (let k = 0; k < polyLayers.length; k++) {
+          const l = polyLayers[k];
+          const j = b % l.n;
+          schedulePolyClick(k, l, j, pmBeatTime, b);
+          schedulePolySubs(k, l, j, pmBeatTime, 60 / pcBarBpm);
+        }
+        pmBeatIdx++;
+        pcBeatIdx++;
+        pmBeatTime += 60 / pcBarBpm;
+        if (pcBeatIdx >= pcBarMeter) {
+          pcBeatIdx = 0; pcBarIdx++;
+          if (pcBarIdx >= sec.bars) {
+            pcAdvanceSection(pmBeatTime);
+            if (!running) return;
+            if (!polyMode) { scheduleConstructorNormal(horizon); return; }
+            scheduleConstructorPoly(horizon); return;
+          }
+          pcCaptureBar();
+          pcUpdatePlayhead();
+        }
+      }
+      return;
+    }
+    while (polyCycleStart + polyCycleT <= horizon) {
+      drainPolyCycle(horizon);
+      polyCycleStart += polyCycleT;
+      polyScheduled.length = 0;
+      pcBarIdx++;
+      const sec = pcArr.sections[pcSecIdx];
+      if (pcBarIdx >= sec.bars) {
+        pcAdvanceSection(polyCycleStart);
+        if (!running) return;
+        if (!polyMode) { scheduleConstructorNormal(horizon); return; }
+        scheduleConstructorPoly(horizon); return; // pcAdvanceSection настроил новый цикл; re-dispatch учитывает смену модели
+      }
+      pcCaptureBar();
+      polyCycleT = beatsPerMeasure * 60 / pcBarBpm;
+      polyCycleSeq++;
+      for (const l of polyLayers) { if (l.pendingN !== null) { l.n = l.pendingN; l.pendingN = null; } l.nextIdx = 0; }
+      polyQueue.push({ kind: 'cycle', time: polyCycleStart, T: polyCycleT, seq: polyCycleSeq });
+      pcUpdatePlayhead();
+    }
+    drainPolyCycle(horizon);
+  }
+
+  pcToggleFree.addEventListener('click', pcExit);
+  pcToggleCtor.addEventListener('click', pcEnter);
+  pcAddBtn.addEventListener('click', pcAddSection);
+  pcSnapBtn.addEventListener('click', () => {
+    const sec = pcSelectedSection();
+    if (!sec) return;
+    sec.meter = beatsPerMeasure; sec.accents = accents.slice(); sec.subdiv = subdiv; sec.voice = voice;
+    sec.bpmFrom = bpm; sec.bpmTo = bpm;
+    sec.mode = polyMode ? 'poly' : 'normal';
+    if (polyMode) sec.polySnapshot = pcSnapshotLayers();
+    pcPersist(); pcRenderTable();
+    showToast('Текущая сетка записана в секцию', null);
+  });
+  pcLoopSelect.addEventListener('change', () => { pcArr.loop = pcLoopSelect.value; pcPersist(); });
+  pcNameField.addEventListener('change', () => { pcArr.name = pcNameField.value.trim() || pcArr.name; pcPersist(); });
+  pcExportBtn.addEventListener('click', pcExport);
+  pcImportBtn.addEventListener('click', () => { pcImportFile.value = ''; pcImportFile.click(); });
+  pcImportFile.addEventListener('change', () => { const f = pcImportFile.files && pcImportFile.files[0]; pcImportFile.value = ''; if (f) pcImport(f); });
+  pcSeedWarmup.addEventListener('click', () => pcApplySeed('warmup'));
+  pcSeedPoly.addEventListener('click', () => pcApplySeed('poly'));
+  pcSeedIntervals.addEventListener('click', () => pcApplySeed('intervals'));
+
   if (debug) {
     window.__polyDebug = {
       state: () => ({
@@ -3091,6 +3863,12 @@ registerProcessor('sync-detector', SyncDetector);
       counts: () => Object.assign({}, dbgCounts),
       resetCounts: () => { dbgCounts.beat = 0; dbgCounts.accent = 0; dbgCounts.sub = 0; dbgCounts.polySub = 0; },
       subdiv: () => ({ normal: subdiv, effective: effectiveSubdiv(), layers: polyLayers.map((l) => l.subdiv) }),
+      pc: () => ({
+        active: pcActive, secIdx: pcSecIdx, barIdx: pcBarIdx, beatIdx: pcBeatIdx,
+        barBpm: pcBarBpm, barMeter: pcBarMeter, selected: pcSelectedId,
+        loop: pcArr ? pcArr.loop : null, sections: pcArr ? pcArr.sections.length : 0,
+        arrangement: pcArr,
+      }),
     };
   }
 
@@ -3112,6 +3890,7 @@ registerProcessor('sync-detector', SyncDetector);
   updateSyncControls();
   loadPoly();
   loadKits();
+  pcLoad();
   renderPractice();
   renderAuto();
   setInterval(() => {

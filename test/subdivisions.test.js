@@ -128,6 +128,7 @@ function setupEnv(lsSeed) {
 }
 
 function loadApp() {
+  globalThis.Logic = require('../logic.js');
   const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
   // eslint-disable-next-line no-eval
   eval(src);
@@ -273,6 +274,124 @@ async function onTheFlyCase() {
   assert.strictEqual(c.sub, 6, 'после смены 2 доли × 3 саба = 6');
 }
 
+function pcSetup(seedBtn) {
+  audioInstances.length = 0; workerInstances.length = 0;
+  setupEnv({});
+  loadApp();
+  const dbg = globalThis.__polyDebug;
+  const els = globalThis.__els;
+  els.get('pcCtor').fire('click');
+  els.get(seedBtn).fire('click');
+  return { dbg, els };
+}
+
+async function pcRampCase() {
+  const { dbg, els } = pcSetup('pcSeedWarmup');
+  await tick();
+  assert.strictEqual(dbg.pc().active, true, 'конструктор активен');
+  assert.strictEqual(dbg.pc().sections, 1, 'сид разминки — 1 секция');
+  dbg.resetCounts();
+  els.get('startBtn').fire('click');
+  await tick(); await tick();
+  const ctx = audioInstances[audioInstances.length - 1];
+  const worker = workerInstances[workerInstances.length - 1];
+  const bars = [];
+  let lastKey = '';
+  while (ctx.currentTime < 20) {
+    ctx.currentTime += 0.05;
+    worker.onmessage();
+    const p = dbg.pc();
+    const key = p.secIdx + ':' + p.barIdx;
+    if (key !== lastKey) { bars.push({ sec: p.secIdx, bar: p.barIdx, bpm: p.barBpm }); lastKey = key; }
+  }
+  const firstPass = bars.slice(0, 8);
+  console.log('[pc ramp] per-bar bpm:', firstPass.map((b) => b.bpm.toFixed(1)).join(' '));
+  assert.ok(Math.abs(firstPass[0].bpm - 90) < 0.01, 'такт 0 = 90');
+  assert.ok(Math.abs(firstPass[7].bpm - 120) < 0.01, 'такт 7 = 120');
+  assert.ok(bars.length > 8 && bars[8].bar === 0, 'chain: возврат в начало секции');
+}
+
+async function pcChainCase() {
+  const { dbg, els } = pcSetup('pcSeedIntervals');
+  await tick();
+  assert.strictEqual(dbg.pc().sections, 4, 'сид интервалы — 4 секции');
+  dbg.resetCounts();
+  els.get('startBtn').fire('click');
+  await tick(); await tick();
+  const ctx = audioInstances[audioInstances.length - 1];
+  const worker = workerInstances[workerInstances.length - 1];
+  const visited = new Set();
+  let lastSec = -1;
+  const order = [];
+  while (ctx.currentTime < 35) {
+    ctx.currentTime += 0.05;
+    worker.onmessage();
+    const s = dbg.pc().secIdx;
+    visited.add(s);
+    if (s !== lastSec) { order.push(s); lastSec = s; }
+  }
+  const c = dbg.counts();
+  console.log(`[pc chain] порядок секций: ${order.join('→')} · mains=${c.beat + c.accent} subs=${c.sub}`);
+  assert.deepEqual([...visited].sort(), [0, 1, 2, 3], 'все 4 секции сыграны');
+  assert.ok(order.length >= 5 && order[4] === 0, 'chain: переход 0→1→2→3→0');
+  assert.ok(c.beat + c.accent >= 64, 'минимум 64 основных клика за полный круг');
+}
+
+async function pcOnceCase() {
+  const { dbg, els } = pcSetup('pcSeedIntervals');
+  await tick();
+  els.get('pcLoop').value = 'once';
+  els.get('pcLoop').fire('change');
+  els.get('startBtn').fire('click');
+  await tick(); await tick();
+  const ctx = audioInstances[audioInstances.length - 1];
+  const worker = workerInstances[workerInstances.length - 1];
+  while (ctx.currentTime < 40 && dbg.state().running) {
+    ctx.currentTime += 0.05;
+    worker.onmessage();
+  }
+  console.log(`[pc once] running=${dbg.state().running} secIdx=${dbg.pc().secIdx}`);
+  assert.strictEqual(dbg.state().running, false, 'once: остановка в конце');
+  assert.strictEqual(dbg.pc().secIdx, 3, 'остановились на последней секции');
+}
+
+async function pcJumpCase() {
+  const { dbg, els } = pcSetup('pcSeedIntervals');
+  await tick();
+  els.get('startBtn').fire('click');
+  await tick(); await tick();
+  const ctx = audioInstances[audioInstances.length - 1];
+  const worker = workerInstances[workerInstances.length - 1];
+  drive(ctx, worker, 3, 0.05);
+  assert.strictEqual(dbg.pc().secIdx, 0, 'играем первую секцию');
+  const rows = els.get('pcTable').children;
+  rows[2].fire('click'); // вторая секция (children[0] — header)
+  assert.strictEqual(dbg.pc().secIdx, 1, 'прыжок во вторую секцию');
+  assert.strictEqual(dbg.pc().barIdx, 0, 'прыжок в начало секции');
+  console.log('[pc jump] клик по строке при игре → прыжок в её начало');
+}
+
+async function pcPolyCase() {
+  const { dbg, els } = pcSetup('pcSeedPoly');
+  await tick();
+  assert.strictEqual(dbg.pc().sections, 2, 'поли-сид — 2 секции');
+  dbg.resetCounts();
+  els.get('startBtn').fire('click');
+  await tick(); await tick();
+  const ctx = audioInstances[audioInstances.length - 1];
+  const worker = workerInstances[workerInstances.length - 1];
+  const visited = new Set();
+  while (ctx.currentTime < 25) {
+    ctx.currentTime += 0.05;
+    worker.onmessage();
+    visited.add(dbg.pc().secIdx);
+  }
+  const c = dbg.counts();
+  console.log(`[pc poly] секции: ${[...visited].sort().join(',')} · mains=${c.beat + c.accent} polySub=${c.polySub}`);
+  assert.deepEqual([...visited].sort(), [0, 1], 'обе поли-секции сыграны');
+  assert.ok(c.beat + c.accent > 20, 'поли-клики звучат');
+}
+
 (async () => {
   await normalCase(4, 16, 12);
   await normalCase(3, 12, 8);
@@ -280,5 +399,10 @@ async function onTheFlyCase() {
   await filterCase();
   await syncForceCase();
   await onTheFlyCase();
-  console.log('\nALL SUBDIVISION CHECKS PASSED');
+  await pcRampCase();
+  await pcChainCase();
+  await pcOnceCase();
+  await pcJumpCase();
+  await pcPolyCase();
+  console.log('\nALL SUBDIVISION + PATTERN CONSTRUCTOR CHECKS PASSED');
 })().catch((err) => { console.error('TEST FAILED:', err); process.exit(1); });
